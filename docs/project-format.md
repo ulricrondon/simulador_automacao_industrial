@@ -15,7 +15,7 @@ A geração usa [BCryptGenRandom](https://learn.microsoft.com/en-us/windows/win3
 ## Validação em camadas
 
 1. Limite de 16 MiB de JSON UTF-8; leitura em blocos com limite, sem confiar apenas no tamanho informado pelo sistema de arquivos.
-2. Parser estrito: profundidade máxima 64, rejeição de chaves duplicadas inclusive quando escapadas, UTF-8 inválido, tokens extras e números com representação de ponto flutuante.
+2. Parser estrito: profundidade máxima 64, rejeição de chaves duplicadas inclusive quando escapadas, UTF-8 inválido, tokens extras e números com representação de ponto flutuante. São duas passagens lineares: uma pré-validação SAX aplica essas regras na ordem do documento, e só então o DOM é construído sem callback. O callback do nlohmann 3.12 percorre o contêiner pai a cada fim de objeto, o que tornava a carga quadrática no número de eventos (20.000 eventos: 76 s em MSVC Debug antes, 3,8 s depois). A profundidade conta contêineres abertos: um valor dentro de 65 contêineres excede o limite, 65 contêineres vazios não. Como no parser anterior, um byte NUL encerra a entrada e o que vem depois não é lido. Os testes de `tests/project_parser_test.cpp` comparam códigos e mensagens com uma cópia congelada do parser anterior; `sim_project_load_benchmark` mede tempos fora do CTest.
 3. Envelope de versões compatível.
 4. Domínio numérico explícito, seguido do schema Draft-07 incorporado no binário.
 5. Conversão com checagem de faixa, unicidade de identidades, consistência do catálogo e regras semânticas do núcleo.

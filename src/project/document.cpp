@@ -34,6 +34,43 @@ public:
         throw Error(ErrorCode::schema, pointer.to_string() + ": " + message);
     }
 };
+// Linear pass enforcing what the DOM would hide: nesting, duplicate keys (compared after escape
+// decoding) and exact integers. It replaces a parser callback, which in nlohmann 3.12 rescans the
+// parent container at every object end and so is quadratic in the length of an array of objects.
+// Depth is the number of open containers, as the callback reported it.
+class PrecheckSax {
+public:
+    bool null() { return scalar(); }
+    bool boolean(bool) { return scalar(); }
+    bool number_integer(Json::number_integer_t) { return scalar(); }
+    bool number_unsigned(Json::number_unsigned_t) { return scalar(); }
+    // Also reached by integer tokens outside the int64/uint64 ranges.
+    bool number_float(Json::number_float_t, const Json::string_t&) {
+        scalar();
+        throw Error(ErrorCode::invalid_json, "Project format requires exact integer numbers");
+    }
+    bool string(Json::string_t&) { return scalar(); }
+    bool binary(Json::binary_t&) { return scalar(); }
+    bool start_object(std::size_t) { enter(); object_keys_.emplace_back(); return true; }
+    bool key(Json::string_t& key) {
+        scalar();
+        if (!object_keys_.back().insert(key).second) { throw Error(ErrorCode::invalid_json, "Duplicate JSON object key"); }
+        return true;
+    }
+    bool end_object() { object_keys_.pop_back(); --depth_; return true; }
+    bool start_array(std::size_t) { enter(); return true; }
+    bool end_array() { --depth_; return true; }
+    // Rethrows the parser's own exception, so its type and message stay what Json::parse reports.
+    template<class Exception> bool parse_error(std::size_t, const std::string&, const Exception& error) { throw error; }
+private:
+    bool scalar() const {
+        if (depth_ > 64) { throw Error(ErrorCode::limit, "Project JSON nesting exceeds 64"); }
+        return true;
+    }
+    void enter() { scalar(); ++depth_; }
+    int depth_{};
+    std::vector<std::set<std::string>> object_keys_;
+};
 void check_integer_domain(const Json& json) {
     // Validator 2.4.0 uses int64 for integer constraints. Reject before it can narrow uint64.
     if (json.is_number_unsigned() && json.get<std::uint64_t>() >
@@ -279,21 +316,10 @@ Document decode(const Json& json) {
 Document parse(std::string_view utf8) {
     if (utf8.size() > max_document_bytes) { throw Error(ErrorCode::limit, "Project JSON exceeds 16 MiB"); }
     try {
-        std::vector<std::set<std::string>> object_keys;
-        const auto callback = [&object_keys](int depth, Json::parse_event_t event, Json& value) {
-            if (depth > 64) { throw Error(ErrorCode::limit, "Project JSON nesting exceeds 64"); }
-            if (event == Json::parse_event_t::object_start) { object_keys.emplace_back(); }
-            if (event == Json::parse_event_t::key &&
-                !object_keys.back().insert(value.get<std::string>()).second) {
-                throw Error(ErrorCode::invalid_json, "Duplicate JSON object key");
-            }
-            if (event == Json::parse_event_t::object_end) { object_keys.pop_back(); }
-            if (event == Json::parse_event_t::value && value.is_number_float()) {
-                throw Error(ErrorCode::invalid_json, "Project format requires exact integer numbers");
-            }
-            return true;
-        };
-        const auto json = Json::parse(utf8.begin(), utf8.end(), callback);
+        // Syntax and lexical rules first, in document order; only then build the DOM.
+        PrecheckSax precheck;
+        Json::sax_parse(utf8.begin(), utf8.end(), &precheck);
+        const auto json = Json::parse(utf8.begin(), utf8.end());
         check_version(json);
         check_schema(json);
         auto doc = decode(json);
