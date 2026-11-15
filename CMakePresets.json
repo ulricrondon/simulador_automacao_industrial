@@ -7,6 +7,27 @@
   },
   "configurePresets": [
     {
+      "name": "windows-msvc-desktop-external-debug",
+      "displayName": "Windows x64 / MSVC / Debug / external Qt 6.11.3",
+      "inherits": "windows-msvc-debug",
+      "binaryDir": "C:/b/simqt-ext-debug",
+      "cacheVariables": {
+        "SIM_BUILD_DESKTOP": "ON",
+        "VCPKG_MANIFEST_FEATURES": "tests;project",
+        "VCPKG_MANIFEST_NO_DEFAULT_FEATURES": "ON",
+        "Qt6_DIR": "C:/Qt/6.11.3/msvc2022_64/lib/cmake/Qt6"
+      }
+    },
+    {
+      "name": "windows-msvc-desktop-external-release",
+      "displayName": "Windows x64 / MSVC / Release / external Qt 6.11.3",
+      "inherits": "windows-msvc-desktop-external-debug",
+      "binaryDir": "C:/b/simqt-ext-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
       "name": "windows-msvc-debug",
       "displayName": "Windows x64 / MSVC / Debug / headless",
       "generator": "Ninja",
@@ -63,6 +84,14 @@
   ],
   "buildPresets": [
     {
+      "name": "windows-msvc-desktop-external-debug",
+      "configurePreset": "windows-msvc-desktop-external-debug"
+    },
+    {
+      "name": "windows-msvc-desktop-external-release",
+      "configurePreset": "windows-msvc-desktop-external-release"
+    },
+    {
       "name": "windows-msvc-debug",
       "configurePreset": "windows-msvc-debug"
     },
@@ -84,6 +113,26 @@
     }
   ],
   "testPresets": [
+    {
+      "name": "windows-msvc-desktop-external-debug",
+      "configurePreset": "windows-msvc-desktop-external-debug",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "windows-msvc-desktop-external-release",
+      "configurePreset": "windows-msvc-desktop-external-release",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
     {
       "name": "windows-msvc-debug",
       "configurePreset": "windows-msvc-debug",
