@@ -1,0 +1,162 @@
+import { describe, expect, it } from 'vitest';
+import { Simulation } from './engine';
+import { TEMPLATES } from '../model/projects';
+import { parse, serialize } from '../model/file';
+import { HIGH, LOW } from '../engine/logic';
+
+const build = (id: string) => TEMPLATES.find((t) => t.id === id)!.build!();
+const run = (s: Simulation, seconds: number) => { for (let i = 0; i < Math.round(seconds / s.dt); i++) s.step(); };
+
+describe('project templates', () => {
+  it('every ready template survives a .simind round trip and binds all sensors', () => {
+    for (const t of TEMPLATES.filter((x) => x.ready)) {
+      const d = t.build!();
+      expect(parse(serialize(d))).toEqual(d);
+      expect(new Simulation(d).issues).toEqual([]);
+    }
+  });
+
+  it('esteira: B1 starts the belt, sensor counts 5 boxes and the line stops itself', () => {
+    const s = new Simulation(build('esteira'));
+    s.setOperator('b1', true); run(s, 0.3); s.setOperator('b1', false);
+    expect(s.values.get('m1.motor') ?? s.read('m1', 'motor')).toBe(HIGH);
+    run(s, 120);
+    expect(s.plc!.counters[2].cv).toBe(5);
+    expect(s.read('m1', 'motor')).toBe(LOW);
+    expect(s.read('h2', 'in')).toBe(HIGH);
+  });
+
+  it('esteira: NF stop button halts the belt', () => {
+    const s = new Simulation(build('esteira'));
+    s.setOperator('b1', true); run(s, 0.2); s.setOperator('b1', false); run(s, 1);
+    s.setOperator('b0', true); run(s, 0.2); s.setOperator('b0', false); run(s, 0.2);
+    expect(s.read('m1', 'motor')).toBe(LOW);
+  });
+
+  it('reservatorio: pump keeps the level between the two float switches', () => {
+    const s = new Simulation(build('reservatorio'));
+    s.toggleOperator('s1');
+    let min = 1, max = 0, starts = 0, prev = LOW as number;
+    for (let i = 0; i < Math.round(900 / s.dt); i++) {
+      s.step();
+      const f = s.tanks.get('r1')!.level / 200;
+      if (s.time > 120) { min = Math.min(min, f); max = Math.max(max, f); }
+      const q = s.plc!.Q[0];
+      if (q === HIGH && prev !== HIGH) starts++;
+      prev = q;
+    }
+    expect(starts).toBeGreaterThanOrEqual(2);
+    expect(min).toBeGreaterThan(0.17);
+    expect(max).toBeLessThan(0.88);
+    // AI is sampled at the start of the scan: it shows the level published by the previous step.
+    expect(s.plc!.AI[0]).toBeCloseTo((s.tanks.get('r1')!.prevLevel / 200) * 100, 1);
+  });
+
+  it('semaforo: a pedestrian request runs the full timed sequence and returns to green', () => {
+    const s = new Simulation(build('semaforo'));
+    run(s, 1);
+    expect(s.read('sv1', 'green')).toBe(HIGH);
+    s.setOperator('b1', true); run(s, 0.2); s.setOperator('b1', false);
+    run(s, 2.5); expect(s.read('sv1', 'yellow')).toBe(HIGH);
+    run(s, 3); expect(s.read('sv1', 'red')).toBe(HIGH); expect(s.read('sp1', 'green')).toBe(HIGH);
+    run(s, 6.5); expect(s.read('sv1', 'green')).toBe(HIGH); expect(s.read('sp1', 'red')).toBe(HIGH);
+  });
+
+  it('temperatura: heats to the 58–60 °C band, holds it, then the fan cools the water', () => {
+    const s = new Simulation(build('temperatura'));
+    s.toggleOperator('s1');
+    let reachedAt = -1;
+    for (let i = 0; i < Math.round(3600 / s.dt); i++) {
+      s.step();
+      if (reachedAt < 0 && s.plc!.Q[3] === HIGH) reachedAt = s.time;
+    }
+    // 150 L, 9 kW, 25 -> 58 °C: about 38 min of simulated time
+    expect(reachedAt).toBeGreaterThan(30 * 60);
+    expect(reachedAt).toBeLessThan(45 * 60);
+    let lo = 100, hi = 0;
+    for (let i = 0; i < Math.round(1200 / s.dt); i++) { s.step(); lo = Math.min(lo, s.tanks.get('r1')!.temp); hi = Math.max(hi, s.tanks.get('r1')!.temp); }
+    expect(lo).toBeGreaterThan(57.5);
+    expect(hi).toBeLessThan(61);
+    s.toggleOperator('s2');
+    run(s, 600);
+    expect(s.read('e1', 'in')).toBe(LOW);
+    expect(s.read('vt1', 'in')).toBe(HIGH);
+    expect(s.tanks.get('r1')!.temp).toBeLessThan(55);
+    expect(Math.abs(Number(s.values.get('tt1.out')) - s.tanks.get('r1')!.temp)).toBeLessThan(0.5);
+  });
+
+  it('elevador: calls move the cabin between floors and the floor sensor stops it', () => {
+    const s = new Simulation(build('elevador'));
+    const e = () => s.elevators.get('el1')!;
+    run(s, 0.5);
+    expect(s.read('h1', 'in')).toBe(HIGH);
+    s.setOperator('b2', true); run(s, 0.2); s.setOperator('b2', false);
+    run(s, 2); expect(e().dir).toBe(1); expect(s.read('h3', 'in')).toBe(HIGH);
+    run(s, 6);
+    expect(Math.abs(e().pos - 1.5)).toBeLessThan(0.011);
+    expect(e().dir).toBe(0);
+    expect(s.read('h2', 'in')).toBe(HIGH);
+    s.setOperator('b1', true); run(s, 0.2); s.setOperator('b1', false);
+    run(s, 8);
+    expect(Math.abs(e().pos)).toBeLessThan(0.011);
+    expect(s.read('h1', 'in')).toBe(HIGH);
+  });
+
+  it('elevador: without the 2nd-floor sensor the top limit switch stops the motor', () => {
+    const d = build('elevador');
+    d.wires = d.wires.filter((w) => w.a.p !== 'floor2');
+    const s = new Simulation(d);
+    s.setOperator('b2', true); run(s, 0.2); s.setOperator('b2', false);
+    run(s, 12);
+    const e = s.elevators.get('el1')!;
+    expect(e.pos).toBeGreaterThan(1.5 + 0.02);
+    expect(e.pos).toBeLessThan(1.5 + 0.05);
+    expect(s.read('el1', 'up')).toBe(LOW);
+  });
+
+  it('vazao: the valve settles the flow in the 56–64 L/min band and pulses count the flow', () => {
+    const s = new Simulation(build('vazao'));
+    s.setOperator('b1', true); run(s, 0.2); s.setOperator('b1', false);
+    run(s, 40);
+    let lo = 999, hi = 0, maxCv = 0;
+    for (let i = 0; i < Math.round(61 / s.dt); i++) {
+      s.step();
+      const q = s.pumps.get('p1')!.q;
+      lo = Math.min(lo, q); hi = Math.max(hi, q);
+      maxCv = Math.max(maxCv, s.plc!.counters[5].cv);
+    }
+    expect(lo).toBeGreaterThan(54);
+    expect(hi).toBeLessThan(66);
+    expect(s.read('h2', 'in')).toBe(HIGH);
+    expect(maxCv).toBeGreaterThan(53);
+    expect(maxCv).toBeLessThan(67);
+    s.setOperator('b0', true); run(s, 0.2); s.setOperator('b0', false); run(s, 5);
+    expect(s.pumps.get('p1')!.q).toBeLessThan(1);
+  });
+
+  it('velocidade: the drive follows the reference, a new setpoint and a load step', () => {
+    const s = new Simulation(build('velocidade'));
+    const rpm = () => s.motors.get('m1')!.rpm;
+    s.toggleOperator('s1');
+    run(s, 20);
+    expect(Math.abs(rpm() - 900)).toBeLessThan(25);
+    expect(s.read('h1', 'in')).toBe(HIGH);
+    s.bumpPot('rp1'); // 1200 rpm
+    run(s, 15);
+    expect(Math.abs(rpm() - 1200)).toBeLessThan(25);
+    s.toggleOperator('s2'); // brake: slip rises, speed drops, controller raises frequency
+    run(s, 0.5);
+    expect(rpm()).toBeLessThan(1170);
+    run(s, 10);
+    expect(Math.abs(rpm() - 1200)).toBeLessThan(25);
+    expect(s.drives.get('u1')!.f).toBeGreaterThan(42);
+    s.toggleOperator('s1');
+    run(s, 25);
+    expect(rpm()).toBeLessThan(1);
+  });
+
+  it('is deterministic', () => {
+    const go = () => { const s = new Simulation(build('esteira')); s.setOperator('b1', true); run(s, 0.2); s.setOperator('b1', false); run(s, 30); return JSON.stringify([...s.conveyors.values()]); };
+    expect(go()).toBe(go());
+  });
+});
