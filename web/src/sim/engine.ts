@@ -6,7 +6,8 @@
 //   4. sensors       publish after physics (seen by the PLC on the next scan)
 import { DS, HIGH, LOW, newCounter, newTimer, scanLadder, validateProgram, RungTrace, TimerState, CounterState } from '../engine/logic';
 import { DEF, portDef } from '../model/catalog';
-import { Comp, ProjectDoc, PLC_IO } from '../model/types';
+import { Comp, ProjectDoc, PLC_IO, Vec3 } from '../model/types';
+import { ARM, BOX_H, PER_LAYER, PalletState, RobotState, RobotStep, advance, slotLocal, travel } from './robot';
 
 export type Value = DS | number;
 export const BOX = 0.3; // box length along the belt, m
@@ -45,6 +46,12 @@ function toLocal(origin: Comp, x: number, z: number) {
   const c = Math.cos(origin.rot), s = Math.sin(origin.rot);
   return { lx: c * dx - s * dz, lz: s * dx + c * dz };
 }
+/** World point of a component-local point (inverse of toLocal). */
+export function toWorld(origin: Comp, lx: number, y: number, lz: number): Vec3 {
+  const c = Math.cos(origin.rot), s = Math.sin(origin.rot);
+  return [origin.pos[0] + c * lx + s * lz, y, origin.pos[2] - s * lx + c * lz];
+}
+const BELT_TOP = 0.72;
 
 export class Simulation {
   readonly doc: ProjectDoc;
@@ -61,6 +68,8 @@ export class Simulation {
   drives = new Map<string, DriveState>();
   motors = new Map<string, MotorState>();
   pots = new Map<string, number>();
+  robots = new Map<string, RobotState>();
+  pallets = new Map<string, PalletState>();
   /** sensor/feeder/pump/valve -> conveyor or tank it acts on, with belt coordinate when relevant */
   bind = new Map<string, { target: string; s?: number }>();
   plc: { id: string; I: DS[]; Q: DS[]; AI: number[]; timers: TimerState[]; counters: CounterState[]; rungs: RungTrace[] } | null = null;
@@ -72,6 +81,7 @@ export class Simulation {
   readonly historyEvery: number;
   private nextItem = 0;
   private measured = new Map<string, number>();
+  robotPallet = new Map<string, string>();
   private wireOf = new Map<string, string>(); // port key -> port key at the other end
 
   constructor(doc: ProjectDoc, opts: { dtMs?: number; historySeconds?: number } = {}) {
@@ -101,6 +111,11 @@ export class Simulation {
       if (c.type === 'vfd') this.drives.set(c.id, { f: 0, prevF: 0, dir: 0 });
       if (c.type === 'motor') this.motors.set(c.id, { rpm: 0, prevRpm: 0, slip: SLIP_NO_LOAD });
       if (c.type === 'pot') this.pots.set(c.id, num(c, 'initial'));
+      if (c.type === 'pallet') this.pallets.set(c.id, { count: 0, cap: num(c, 'layers') * PER_LAYER });
+      if (c.type === 'robot') {
+        const home = toWorld(c, ARM.home[0], ARM.home[1], 0);
+        this.robots.set(c.id, { busy: false, steps: [], i: 0, t: 0, from: home, fromYaw: c.rot, tool: home, prevTool: home, yaw: c.rot, prevYaw: c.rot, carrying: false, pickItem: null, placedUntil: -1, cycles: 0 });
+      }
       if (c.type === 'tank') {
         const level = (num(c, 'capacity') * num(c, 'initial')) / 100;
         const temp = num(c, 'temp0') || AMBIENT_C;
@@ -139,6 +154,16 @@ export class Simulation {
         }
         if (best) this.bind.set(c.id, { target: best.target });
         else this.issues.push({ comp: c.id, text: `${c.name} não está perto de nenhum reservatório.` });
+      }
+      if (c.type === 'robot') {
+        // picks at the discharge end of the nearest conveyor, places on the nearest pallet
+        const near = (type: string, max: number) => this.doc.components.filter((x) => x.type === type)
+          .map((x) => ({ x, d: Math.hypot(x.pos[0] - c.pos[0], x.pos[2] - c.pos[2]) })).filter((x) => x.d < max).sort((a, b) => a.d - b.d)[0]?.x;
+        const cv = near('conveyor', 4), pal = near('pallet', 2.6);
+        if (cv) this.bind.set(c.id, { target: cv.id });
+        else this.issues.push({ comp: c.id, text: `${c.name} não tem esteira ao alcance para pegar as caixas.` });
+        if (pal) this.robotPallet.set(c.id, pal.id);
+        else this.issues.push({ comp: c.id, text: `${c.name} não tem palete ao alcance.` });
       }
       if (c.type === 'vfd') {
         const motors = this.doc.components.filter((x) => x.type === 'motor');
@@ -231,6 +256,11 @@ export class Simulation {
         this.values.set(key(c.id, 'out'), Math.round(q * 10) / 10);
         const k = num(c, 'kfactor');
         this.values.set(key(c.id, 'pulse'), Math.floor(this.meters.get(c.id)!.volume * k * 2) % 2 === 1 ? HIGH : LOW);
+      } else if (c.type === 'robot') {
+        const r = this.robots.get(c.id)!;
+        const pal = this.pallets.get(this.robotPallet.get(c.id) ?? '');
+        this.values.set(key(c.id, 'ready'), !r.busy && !!pal && pal.count < pal.cap ? HIGH : LOW);
+        this.values.set(key(c.id, 'placed'), this.tick < r.placedUntil ? HIGH : LOW);
       } else if (c.type === 'motor') {
         this.values.set(key(c.id, 'rpm'), Math.round(this.motors.get(c.id)!.rpm * 10) / 10);
       } else if (c.type === 'vfd') {
@@ -330,6 +360,8 @@ export class Simulation {
         if (t && this.isOn(c.id, 'in')) t.outflow += (num(c, 'flow') / 60) * dt;
       }
     }
+    // robots after the conveyors have moved (the box they pick is where the belt left it)
+    for (const c of this.sorted()) if (c.type === 'robot') this.stepRobot(c, dt);
     // motors after their inverters
     for (const c of this.sorted()) {
       if (c.type !== 'motor') continue;
@@ -380,6 +412,55 @@ export class Simulation {
       this.history.push({ t: this.tick * dt, I: this.plc.I, Q: this.plc.Q, AI: this.plc.AI });
       if (this.history.length > this.historyCap) this.history.shift();
     }
+  }
+
+  private stepRobot(c: Comp, dt: number) {
+    const r = this.robots.get(c.id)!;
+    const palId = this.robotPallet.get(c.id);
+    const palComp = palId ? this.comp(palId) : undefined;
+    const pal = palId ? this.pallets.get(palId) : undefined;
+    const cvId = this.bind.get(c.id)?.target;
+    const cvComp = cvId ? this.comp(cvId) : undefined;
+    const cv = cvId ? this.conveyors.get(cvId) : undefined;
+    if (!r.busy && pal && this.isOn(c.id, 'newPallet')) pal.count = 0; // pallet swapped by the operator
+    if (!r.busy && this.isOn(c.id, 'start') && pal && palComp && cv && cvComp && pal.count < pal.cap) {
+      const L = num(cvComp, 'length');
+      const item = cv.items.filter((it) => it.s > L - 0.6).sort((a, b) => b.s - a.s)[0];
+      if (item) {
+        const up = 0.3;
+        const pick = toWorld(cvComp, item.s - L / 2, BELT_TOP + BOX_H, 0);
+        const sl = slotLocal(pal.count);
+        const place = toWorld(palComp, sl[0], sl[1], sl[2]);
+        const home = toWorld(c, ARM.home[0], ARM.home[1], 0);
+        const above = (p: Vec3, extra = 0): Vec3 => [p[0], Math.max(p[1] + up, BELT_TOP + BOX_H + up) + extra, p[2]];
+        const pickA = above(pick), placeA = above(place, BOX_H);
+        const steps: RobotStep[] = [];
+        let at = r.tool;
+        const go = (to: Vec3, yaw: number, min?: number) => { steps.push({ to, yaw, dur: travel(at, to, min) }); at = to; };
+        go(pickA, cvComp.rot);
+        go(pick, cvComp.rot, 0.35);
+        steps.push({ to: pick, yaw: cvComp.rot, dur: 0.25, action: 'grip' });
+        go(pickA, cvComp.rot, 0.35);
+        go(placeA, palComp.rot);
+        go(place, palComp.rot, 0.4);
+        steps.push({ to: place, yaw: palComp.rot, dur: 0.25, action: 'release' });
+        go(placeA, palComp.rot, 0.35);
+        go(home, c.rot);
+        Object.assign(r, { busy: true, steps, i: 0, t: 0, from: r.tool, fromYaw: r.yaw, pickItem: item.id });
+      }
+    }
+    advance(r, dt, (a) => {
+      if (a === 'grip' && cv) {
+        const before = cv.items.length;
+        cv.items = cv.items.filter((it) => it.id !== r.pickItem);
+        r.carrying = cv.items.length < before;
+      } else if (a === 'release') {
+        if (r.carrying && pal) pal.count++;
+        r.carrying = false;
+        r.cycles++;
+        r.placedUntil = this.tick + Math.ceil(0.1 / this.dt);
+      }
+    });
   }
 
   get time() { return this.tick * this.dt; }

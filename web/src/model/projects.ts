@@ -67,6 +67,13 @@ const speedInfo = {
   outputs: ['Inversor de frequência', 'Sinalização'],
   challenge: 'Compare a velocidade desejada com a medida e analise a resposta a mudanças de referência. Clique no potenciômetro para mudar a referência e ligue a carga.',
 };
+const palletInfo = {
+  id: 'paletizacao', number: 8, title: 'Célula de paletização robotizada',
+  summary: 'A esteira traz as caixas até o sensor de fim de linha e para. O CLP manda o robô pegar a caixa com a garra a vácuo e empilhá-la no palete (2 × 2 por camada, 3 camadas). A cada caixa depositada o contador soma; com 12 o palete está completo e a linha espera a troca.',
+  inputs: ['Sensor de fim de esteira', 'Robô pronto', 'Caixa depositada', 'Chave automático', 'Botão palete trocado'],
+  outputs: ['Motor da esteira', 'Iniciar ciclo do robô', 'Palete completo', 'Robô em ciclo'],
+  challenge: 'Meça o tempo de ciclo do robô e calcule quantas caixas por hora a célula produz. Depois altere o intervalo do alimentador e descubra quem limita a produção: a esteira ou o robô.',
+};
 const elevatorInfo = {
   id: 'elevador', number: 5, title: 'Elevador didático com CLP',
   summary: 'Cabine entre o térreo e o 2º andar. Cada botão de chamada leva a cabine ao andar; o sensor do andar desliga o motor. Subir e descer têm intertravamento, e os fins de curso param o motor se um sensor falhar.',
@@ -258,6 +265,36 @@ export const TEMPLATES: Template[] = [
     ]),
   },
 ];
+
+TEMPLATES.push({
+  ...palletInfo, ready: true,
+  build: () => doc(palletInfo, [
+    comp('plc', 'plc', 'CLP1', [-2.6, 0, -1.7]),
+    comp('m1', 'conveyor', 'M1 Esteira de entrada', [-1.45, 0, 0], { length: 3, speed: 0.35 }),
+    comp('al', 'feeder', 'AL1 Alimentador', [-2.6, 0, 0], { interval: 4 }),
+    comp('sf1', 'photo', 'SF1 Fim da esteira', [-0.15, 0, -0.55]),
+    comp('rb1', 'robot', 'RB1 Robô paletizador', [0.95, 0, -0.1]),
+    comp('pl1', 'pallet', 'PL1 Palete', [0.95, 0, 1.35], { layers: 3 }, Math.PI / 2),
+    comp('cp1', 'fence', 'CP1 Cerca', [0.95, 0, -1.35], { length: 3 }),
+    comp('cp2', 'fence', 'CP2 Cerca', [2.45, 0, 0.2], { length: 3 }, Math.PI / 2),
+    comp('s1', 'selector', 'S1 Automático', [-3.4, 0, 0.5]),
+    comp('b1', 'pushbutton', 'B1 Palete trocado', [-3.4, 0, 0.9], { color: 'yellow' }),
+    comp('h1', 'lamp', 'H1 Palete completo', [-1.7, 0, -1.7], { color: 'blue' }),
+    comp('h2', 'lamp', 'H2 Robô em ciclo', [-1.3, 0, -1.7], { color: 'yellow' }),
+  ], [
+    wire('s1', 'out', 'plc', 'I0'), wire('sf1', 'out', 'plc', 'I1'), wire('rb1', 'ready', 'plc', 'I2'),
+    wire('rb1', 'placed', 'plc', 'I3'), wire('b1', 'out', 'plc', 'I4'),
+    wire('plc', 'Q0', 'm1', 'motor'), wire('plc', 'Q1', 'rb1', 'start'), wire('plc', 'Q3', 'h1', 'in'),
+    wire('plc', 'Q4', 'rb1', 'newPallet'), wire('plc', 'Q5', 'h2', 'in'),
+  ], [
+    { id: 'r1', label: 'Esteira anda enquanto não há caixa no fim e o palete não está completo', coil: 0, branches: [[I(0), I(1, true), CV(2, '<', 12)]] },
+    { id: 'r2', label: 'Robô inicia o ciclo: caixa no fim, robô pronto e palete com espaço', coil: 1, branches: [[I(0), I(1), I(2), CV(2, '<', 12)]] },
+    { id: 'r3', label: 'Conta as caixas depositadas no palete (zera na troca)', coil: 2, branches: [[I(3)]], ctu: { pv: 12, reset: I(4) } },
+    { id: 'r4', label: 'Palete completo', coil: 3, branches: [[CV(2, '>=', 12)]] },
+    { id: 'r5', label: 'Troca do palete: o robô recebe um palete vazio', coil: 4, branches: [[I(4)]] },
+    { id: 'r6', label: 'Sinalizador de robô em ciclo', coil: 5, branches: [[I(0), I(2, true)]] },
+  ]),
+});
 
 export const blankProject = (): ProjectDoc => ({
   format: 'simind', version: 1, meta: { title: 'Projeto sem título' },

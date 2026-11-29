@@ -11,7 +11,7 @@ export interface PropDef {
   options?: { value: string; label: string }[];
   help?: string;
 }
-export type Category = 'Controle' | 'Sinalização' | 'Movimento' | 'Sensores' | 'Fluidos' | 'Térmica';
+export type Category = 'Controle' | 'Sinalização' | 'Movimento' | 'Robótica' | 'Sensores' | 'Fluidos' | 'Térmica';
 export interface CompDef {
   type: string;
   name: string;
@@ -225,6 +225,31 @@ export const CATALOG: CompDef[] = [
     defaults: { initial: 900, step: 300 }, footprint: [0.22, 0.22],
   },
   {
+    type: 'robot', name: 'Robô paletizador (4 eixos)', prefix: 'RB', category: 'Robótica',
+    description: 'Braço articulado com garra a vácuo. Ao receber INICIAR, pega a caixa no fim da esteira mais próxima e a empilha no palete mais próximo, camada por camada. Avisa quando está pronto e quando depositou uma caixa.',
+    ports: [
+      { id: 'start', label: 'Iniciar ciclo', dir: 'in', kind: 'digital' },
+      { id: 'newPallet', label: 'Palete trocado', dir: 'in', kind: 'digital' },
+      { id: 'ready', label: 'Pronto (em repouso)', dir: 'out', kind: 'digital' },
+      { id: 'placed', label: 'Caixa depositada (pulso)', dir: 'out', kind: 'digital' },
+    ],
+    props: [], defaults: {}, footprint: [0.8, 0.8],
+  },
+  {
+    type: 'pallet', name: 'Palete', prefix: 'PL', category: 'Robótica',
+    description: 'Palete de madeira onde o robô mais próximo empilha as caixas, 4 por camada.',
+    ports: [],
+    props: [{ key: 'layers', label: 'Camadas', type: 'number', min: 1, max: 5, step: 1, unit: 'camadas', help: 'Cada camada recebe 4 caixas (2 × 2).' }],
+    defaults: { layers: 3 }, footprint: [1.0, 0.8],
+  },
+  {
+    type: 'fence', name: 'Cerca de proteção', prefix: 'CP', category: 'Robótica',
+    description: 'Painel de tela com colunas amarelas para isolar a área de trabalho do robô.',
+    ports: [],
+    props: [{ key: 'length', label: 'Comprimento', type: 'number', min: 0.5, max: 6, step: 0.5, unit: 'm' }],
+    defaults: { length: 2 }, footprint: [2, 0.1],
+  },
+  {
     type: 'pt100', name: 'Sensor de temperatura (PT100)', prefix: 'TT', category: 'Sensores',
     description: 'Coloque sobre um reservatório: a haste mergulha na água. O transmissor envia de 0 a 120 °C para uma entrada analógica. Como todo sensor real, responde com um pequeno atraso.',
     ports: [{ id: 'out', label: 'Sinal 4–20 mA', dir: 'out', kind: 'analog', unit: '°C', range: [0, 120] }],
@@ -247,5 +272,5 @@ export const CATALOG: CompDef[] = [
 ];
 
 export const DEF: Record<string, CompDef> = Object.fromEntries(CATALOG.map((d) => [d.type, d]));
-export const CATEGORIES: Category[] = ['Controle', 'Sinalização', 'Movimento', 'Sensores', 'Fluidos', 'Térmica'];
+export const CATEGORIES: Category[] = ['Controle', 'Sinalização', 'Movimento', 'Robótica', 'Sensores', 'Fluidos', 'Térmica'];
 export const portDef = (type: string, port: string) => DEF[type]?.ports.find((p) => p.id === port);

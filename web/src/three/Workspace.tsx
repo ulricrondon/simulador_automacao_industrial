@@ -34,7 +34,7 @@ function DropHelper() {
 /** Screen-space de-cluttering: labels that would overlap a more important one are hidden. */
 const labelReg = new Map<string, { el: HTMLDivElement; prio: number }>();
 let hoveredId: string | null = null;
-const BIG = new Set(['plc', 'conveyor', 'tank', 'elevator', 'motor', 'traffic', 'vfd', 'pump']);
+const BIG = new Set(['plc', 'conveyor', 'tank', 'elevator', 'motor', 'traffic', 'vfd', 'pump', 'robot', 'pallet']);
 
 function LabelLayout() {
   const n = useRef(0);
@@ -66,7 +66,7 @@ function CameraFit() {
     if (!controls || !comps.length) return;
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity, maxY = 1.5;
     for (const c of comps) {
-      const [fw, fd] = c.type === 'conveyor' ? [Number(c.props.length), 0.8] : DEF[c.type].footprint;
+      const [fw, fd] = c.type === 'conveyor' ? [Number(c.props.length), 0.8] : c.type === 'fence' ? [Number(c.props.length), 0.1] : c.type === 'robot' ? [2.4, 2.4] : DEF[c.type].footprint;
       const r = Math.max(fw, fd) / 2;
       minX = Math.min(minX, c.pos[0] - r); maxX = Math.max(maxX, c.pos[0] + r);
       minZ = Math.min(minZ, c.pos[2] - r); maxZ = Math.max(maxZ, c.pos[2] + r);
@@ -87,7 +87,7 @@ function Label({ c, prio }: { c: Comp; prio: number }) {
   const value = useRef<HTMLSpanElement>(null);
   // Html renders its children in a separate root, so register through a callback ref.
   const box = (el: HTMLDivElement | null) => { if (el) labelReg.set(c.id, { el, prio }); else labelReg.delete(c.id); };
-  const h = c.type === 'traffic' ? 2.65 : c.type === 'pedlight' ? 2.1 : c.type === 'tank' ? TANK_BASE + TANK_H + 0.25 : c.type === 'plc' ? 1.55 : c.type === 'transmitter' ? 1.85 : c.type === 'feeder' ? 1.8 : c.type === 'conveyor' ? 1.0 : c.type === 'heater' || c.type === 'pt100' ? 1.95 : c.type === 'elevator' ? Number(c.props.height) + 1.45 : c.type === 'ctrlvalve' ? 1.05 : c.type === 'flowmeter' ? 0.9 : c.type === 'motor' ? 0.75 : c.type === 'vfd' ? 1.4 : 1.1;
+  const h = c.type === 'traffic' ? 2.65 : c.type === 'pedlight' ? 2.1 : c.type === 'tank' ? TANK_BASE + TANK_H + 0.25 : c.type === 'plc' ? 1.55 : c.type === 'transmitter' ? 1.85 : c.type === 'feeder' ? 1.8 : c.type === 'conveyor' ? 1.0 : c.type === 'heater' || c.type === 'pt100' ? 1.95 : c.type === 'elevator' ? Number(c.props.height) + 1.45 : c.type === 'ctrlvalve' ? 1.05 : c.type === 'flowmeter' ? 0.9 : c.type === 'motor' ? 0.75 : c.type === 'vfd' ? 1.4 : c.type === 'robot' ? 2.05 : c.type === 'pallet' ? 1.15 : c.type === 'fence' ? 1.75 : 1.1;
   useFrame(() => {
     const s = getState().runner?.sim;
     if (!value.current) return;
@@ -100,6 +100,13 @@ function Label({ c, prio }: { c: Comp; prio: number }) {
       if (t) text = t.running ? `${Number(c.props.speed).toFixed(2)} m/s` : 'parada';
     } else if (s && c.type === 'transmitter') {
       text = `${Math.round(Number(s.values.get(`${c.id}.out`) ?? 0))}%`;
+    } else if (s && c.type === 'robot') {
+      const r = s.robots.get(c.id);
+      const n = r ? r.i : 0;
+      if (r) text = r.busy ? (n <= 2 ? 'indo pegar' : n <= 4 ? 'pegando' : n <= 6 ? 'levando ao palete' : n <= 7 ? 'depositando' : 'voltando') : 'em repouso';
+    } else if (s && c.type === 'pallet') {
+      const p = s.pallets.get(c.id);
+      if (p) text = `${p.count}/${p.cap} caixas${p.count >= p.cap ? ' · completo' : ''}`;
     } else if (s && c.type === 'motor') {
       const m = s.motors.get(c.id);
       if (m) text = `${m.rpm.toFixed(0)} rpm${s.isOn(c.id, 'brake') ? ' · freio aplicado' : ''}`;
@@ -142,7 +149,7 @@ function Label({ c, prio }: { c: Comp; prio: number }) {
 function Placed({ c, selected, onRef }: { c: Comp; selected: boolean; onRef: (id: string, g: THREE.Group | null) => void }) {
   const View = VIEWS[c.type];
   const { labels, runner } = useStore();
-  const [fw, fd] = c.type === 'conveyor' ? [Number(c.props.length) + 0.3, 0.9] : DEF[c.type].footprint;
+  const [fw, fd] = c.type === 'conveyor' ? [Number(c.props.length) + 0.3, 0.9] : c.type === 'fence' ? [Number(c.props.length), 0.15] : DEF[c.type].footprint;
   const click = (e: ThreeEvent<MouseEvent>) => {
     if (getState().runner) return;
     e.stopPropagation();

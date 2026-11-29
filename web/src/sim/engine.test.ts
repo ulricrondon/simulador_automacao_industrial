@@ -155,6 +155,45 @@ describe('project templates', () => {
     expect(rpm()).toBeLessThan(1);
   });
 
+  it('paletizacao: the robot stacks a full pallet, the line waits, and a pallet swap restarts it', () => {
+    const s = new Simulation(build('paletizacao'));
+    expect(s.issues).toEqual([]);
+    s.toggleOperator('s1');
+    let firstAt = -1;
+    for (let i = 0; i < Math.round(240 / s.dt); i++) {
+      s.step();
+      if (firstAt < 0 && s.pallets.get('pl1')!.count === 1) firstAt = s.time;
+    }
+    expect(firstAt).toBeGreaterThan(0);
+    expect(s.pallets.get('pl1')!.count).toBe(12);
+    expect(s.plc!.counters[2].cv).toBe(12);
+    expect(s.read('h1', 'in')).toBe(HIGH);
+    expect(s.read('m1', 'motor')).toBe(LOW);
+    expect(s.robots.get('rb1')!.busy).toBe(false);
+    s.setOperator('b1', true); run(s, 0.3); s.setOperator('b1', false);
+    run(s, 0.5);
+    expect(s.pallets.get('pl1')!.count).toBe(0);
+    expect(s.plc!.counters[2].cv).toBe(0);
+    run(s, 30);
+    expect(s.pallets.get('pl1')!.count).toBeGreaterThan(0);
+  });
+
+  it('paletizacao: every target of the cycle is inside the arm reach', async () => {
+    const { solveArm } = await import('./robot');
+    const s = new Simulation(build('paletizacao'));
+    const rb = s.comp('rb1')!;
+    s.toggleOperator('s1');
+    let worst = true;
+    for (let i = 0; i < Math.round(120 / s.dt); i++) {
+      s.step();
+      const r = s.robots.get('rb1')!;
+      const dx = r.tool[0] - rb.pos[0], dz = r.tool[2] - rb.pos[2];
+      const c = Math.cos(rb.rot), si = Math.sin(rb.rot);
+      if (!solveArm(c * dx - si * dz, r.tool[1], si * dx + c * dz).reachable) worst = false;
+    }
+    expect(worst).toBe(true);
+  });
+
   it('is deterministic', () => {
     const go = () => { const s = new Simulation(build('esteira')); s.setOperator('b1', true); run(s, 0.2); s.setOperator('b1', false); run(s, 30); return JSON.stringify([...s.conveyors.values()]); };
     expect(go()).toBe(go());

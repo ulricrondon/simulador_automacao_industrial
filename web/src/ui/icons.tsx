@@ -2,6 +2,9 @@
 const S = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinejoin: 'round' as const, strokeLinecap: 'round' as const };
 
 const shapes: Record<string, JSX.Element> = {
+  robot: (<g {...S}><rect x="8" y="32" width="14" height="4" fill="#3a3f45" /><path d="M15 32v-6" strokeWidth="4" stroke="#3a3f45" /><path d="M15 24L22 9L33 14" strokeWidth="3.4" stroke="#2d63a6" /><path d="M33 14v8" /><rect x="29" y="22" width="8" height="2.5" fill="#8e979f" /><rect x="29.5" y="25" width="7" height="6" fill="#b98c5a" /></g>),
+  pallet: (<g {...S}><path d="M4 32h32M4 36h32M7 32v4M20 32v4M33 32v4" stroke="#a07a45" strokeWidth="2" /><rect x="8" y="22" width="11" height="9" fill="#b98c5a" /><rect x="21" y="22" width="11" height="9" fill="#b98c5a" /><rect x="14" y="12" width="11" height="9" fill="#b98c5a" /></g>),
+  fence: (<g {...S}><path d="M6 6v30M34 6v30" stroke="#f2b705" strokeWidth="3" /><path d="M6 10h28M6 34h28M10 10v24M14 10v24M18 10v24M22 10v24M26 10v24M30 10v24M6 16h28M6 22h28M6 28h28" strokeWidth="0.8" /></g>),
   motor: (<g {...S}><rect x="6" y="14" width="18" height="14" rx="3" fill="#1f55a8" /><path d="M24 21h5" /><circle cx="32" cy="21" r="6" fill="#8e979f" /><rect x="2" y="17" width="4" height="8" fill="#222" /><path d="M4 32h32" /></g>),
   vfd: (<g {...S}><rect x="11" y="4" width="18" height="28" rx="2" fill="#222" /><rect x="14" y="8" width="12" height="7" fill="#4ade80" /><path d="M15 20h2M19 20h2M23 20h2" stroke="#fff" /><path d="M20 32v4" /></g>),
   pot: (<g {...S}><rect x="12" y="8" width="16" height="20" rx="2" fill="#d4d7d2" /><circle cx="20" cy="20" r="5" fill="#222" /><path d="M20 20l3-3" stroke="#fff" /><rect x="15" y="10" width="10" height="3" fill="#4ade80" /><path d="M20 28v8" /></g>),
