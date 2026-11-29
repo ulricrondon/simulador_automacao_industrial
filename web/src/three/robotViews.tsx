@@ -3,7 +3,9 @@ import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { getState } from '../store';
 import { Comp } from '../model/types';
-import { ARM, BOX_H, PALLET_H, PER_LAYER, slotLocal, solveArm } from '../sim/robot';
+import { ARM, BOX_H, COBOT_ARM, COBOT_PEDESTAL, PALLET_H, PER_LAYER, slotLocal, solveArm } from '../sim/robot';
+import { TABLE_H, TABLE_SIZE, pointReachable, pointToWorld } from '../sim/cobot';
+import { Html, Line } from '@react-three/drei';
 import { M } from './materials';
 
 const sim = () => getState().runner?.sim ?? null;
@@ -158,6 +160,184 @@ export function FenceView({ c }: { c: Comp }) {
         );
       })}
       {[0.06, H + 0.05].map((y) => <mesh key={y} position={[0, y, 0]} material={M.yellowBox}><boxGeometry args={[L, 0.03, 0.03]} /></mesh>)}
+    </group>
+  );
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// Collaborative robot: light-grey tubes, dark-blue joint caps (generic look), vacuum gripper.
+const cobotLink = new THREE.MeshStandardMaterial({ color: '#e7e9ec', metalness: 0.25, roughness: 0.35 });
+const cobotCap = new THREE.MeshStandardMaterial({ color: '#1f3b5c', metalness: 0.3, roughness: 0.4 });
+const cobotRing = new THREE.MeshStandardMaterial({ color: '#8fa1b3', metalness: 0.6, roughness: 0.3 });
+
+/** Cylinder (axis along local Y, unit length) placed between two points of the arm plane. */
+function setTube(m: THREE.Object3D | null, a: [number, number], b: [number, number]) {
+  if (!m) return;
+  const dx = b[0] - a[0], dy = b[1] - a[1];
+  m.position.set((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, m.position.z);
+  m.rotation.set(0, 0, Math.atan2(dy, dx) - Math.PI / 2);
+  m.scale.y = Math.hypot(dx, dy);
+}
+
+function Joint({ r, len, pos, z = 0 }: { r: number; len: number; pos?: [number, number]; z?: number }) {
+  return (
+    <group position={[pos?.[0] ?? 0, pos?.[1] ?? 0, z]} rotation={[Math.PI / 2, 0, 0]}>
+      <mesh material={cobotLink} castShadow><cylinderGeometry args={[r, r, len, 28]} /></mesh>
+      <mesh position={[0, len / 2 + 0.004, 0]} material={cobotCap}><cylinderGeometry args={[r * 0.92, r * 0.92, 0.01, 28]} /></mesh>
+      <mesh position={[0, -len / 2 - 0.004, 0]} material={cobotCap}><cylinderGeometry args={[r * 0.92, r * 0.92, 0.01, 28]} /></mesh>
+    </group>
+  );
+}
+
+/** Pose of the tool in the robot local frame: from the simulation, the teach pendant, or home. */
+function cobotPose(c: Comp) {
+  const s = sim();
+  const k = s?.cobots.get(c.id);
+  if (k) {
+    const a = alpha();
+    const wx = lerp(k.prevTool[0], k.tool[0], a), wy = lerp(k.prevTool[1], k.tool[1], a), wz = lerp(k.prevTool[2], k.tool[2], a);
+    const dx = wx - c.pos[0], dz = wz - c.pos[2];
+    const co = Math.cos(c.rot), si = Math.sin(c.rot);
+    return { lx: co * dx - si * dz, ly: wy, lz: si * dx + co * dz, yaw: lerp(k.prevYaw, k.yaw, a) - c.rot, carrying: k.carrying };
+  }
+  const t = getState().teach[c.id];
+  if (t) return { lx: t.x, ly: t.z, lz: -t.y, yaw: (t.rz * Math.PI) / 180, carrying: null };
+  return { lx: COBOT_ARM.home[0], ly: COBOT_ARM.home[1], lz: 0, yaw: 0, carrying: null };
+}
+
+export function CobotView({ c }: { c: Comp }) {
+  const turret = useRef<THREE.Group>(null);
+  const upper = useRef<THREE.Mesh>(null);
+  const fore = useRef<THREE.Mesh>(null);
+  const elbow = useRef<THREE.Group>(null);
+  const wrist = useRef<THREE.Group>(null);
+  const flange = useRef<THREE.Mesh>(null);
+  const tool = useRef<THREE.Group>(null);
+  const box = useRef<THREE.Group>(null);
+  const SH: [number, number] = [COBOT_ARM.shoulderX, COBOT_ARM.shoulderY];
+  useFrame(() => {
+    const p = cobotPose(c);
+    const k = solveArm(p.lx, p.ly, p.lz, COBOT_ARM);
+    if (turret.current) turret.current.rotation.y = k.yaw;
+    setTube(upper.current, SH, k.elbow);
+    setTube(fore.current, k.elbow, k.wrist);
+    elbow.current?.position.set(k.elbow[0], k.elbow[1], 0);
+    wrist.current?.position.set(k.wrist[0], k.wrist[1], 0);
+    const fx = Math.cos(k.yaw) * k.wrist[0], fz = -Math.sin(k.yaw) * k.wrist[0];
+    if (flange.current) {
+      flange.current.position.set((fx + p.lx) / 2, (k.wrist[1] + p.ly + COBOT_ARM.grip) / 2, (fz + p.lz) / 2);
+      flange.current.scale.y = Math.max(0.01, k.wrist[1] - (p.ly + COBOT_ARM.grip));
+    }
+    if (tool.current) { tool.current.position.set(p.lx, p.ly, p.lz); tool.current.rotation.y = p.yaw; }
+    if (box.current) { box.current.visible = !!p.carrying; if (p.carrying) box.current.rotation.y = p.carrying.yaw; }
+  });
+  return (
+    <group>
+      {/* pedestal */}
+      <mesh position={[0, 0.015, 0]} material={M.steel} receiveShadow castShadow><boxGeometry args={[0.5, 0.03, 0.5]} /></mesh>
+      <mesh position={[0, COBOT_PEDESTAL / 2, 0]} material={M.aluDark} castShadow><cylinderGeometry args={[0.09, 0.11, COBOT_PEDESTAL, 24]} /></mesh>
+      <mesh position={[0, COBOT_PEDESTAL - 0.01, 0]} material={M.steel}><cylinderGeometry args={[0.13, 0.13, 0.02, 32]} /></mesh>
+      {/* base joint */}
+      <mesh position={[0, COBOT_PEDESTAL + 0.05, 0]} material={cobotLink} castShadow><cylinderGeometry args={[0.085, 0.085, 0.08, 32]} /></mesh>
+      <mesh position={[0, COBOT_PEDESTAL + 0.095, 0]} material={cobotRing}><cylinderGeometry args={[0.087, 0.087, 0.012, 32]} /></mesh>
+      <group ref={turret}>
+        <mesh position={[0, COBOT_PEDESTAL + 0.14, 0]} material={cobotLink} castShadow><cylinderGeometry args={[0.075, 0.075, 0.08, 28]} /></mesh>
+        <Joint r={0.075} len={0.2} pos={SH} z={0.04} />
+        <mesh ref={upper} position={[0, 0, 0.12]} material={cobotLink} castShadow><cylinderGeometry args={[0.055, 0.055, 1, 24]} /></mesh>
+        <group ref={elbow}><Joint r={0.06} len={0.2} z={0.06} /></group>
+        <mesh ref={fore} material={cobotLink} castShadow><cylinderGeometry args={[0.042, 0.042, 1, 24]} /></mesh>
+        <group ref={wrist}>
+          <Joint r={0.045} len={0.11} />
+          <mesh position={[0, -0.05, 0]} material={cobotLink}><cylinderGeometry args={[0.042, 0.042, 0.08, 20]} /></mesh>
+        </group>
+      </group>
+      <mesh ref={flange} material={cobotLink}><cylinderGeometry args={[0.038, 0.038, 1, 20]} /></mesh>
+      <group ref={tool}>
+        <mesh position={[0, COBOT_ARM.grip - 0.015, 0]} material={cobotCap}><cylinderGeometry args={[0.04, 0.04, 0.03, 20]} /></mesh>
+        <mesh position={[0, 0.045, 0]} material={M.alu} castShadow><boxGeometry args={[0.2, 0.02, 0.08]} /></mesh>
+        {[-0.07, 0.07].map((x) => <mesh key={x} position={[x, 0.018, 0]} material={cupMat}><cylinderGeometry args={[0.028, 0.02, 0.036, 14]} /></mesh>)}
+        <group ref={box} position={[0, -BOX_H / 2, 0]} visible={false}>
+          <mesh material={M.cardboard} castShadow><boxGeometry args={[0.276, BOX_H, 0.32]} /></mesh>
+          <mesh position={[0, BOX_H / 2 + 0.001, 0]} material={M.tape}><boxGeometry args={[0.28, 0.002, 0.06]} /></mesh>
+        </group>
+      </group>
+    </group>
+  );
+}
+
+/** Taught points and the path of the program, shown while the cobot is selected in the editor. */
+export function CobotPoints({ c }: { c: Comp }) {
+  const prog = c.program;
+  if (!prog) return null;
+  const pts = prog.points.map((p) => ({ p, w: pointToWorld(c, p), ok: pointReachable(p) }));
+  const path = prog.steps.filter((s): s is { op: 'move'; point: string; speed: number } => s.op === 'move')
+    .map((s) => pts.find((x) => x.p.name === s.point)?.w).filter(Boolean) as [number, number, number][];
+  return (
+    <group>
+      {path.length > 1 && <Line points={path} color="#1f6fd1" lineWidth={1.5} dashed dashSize={0.05} gapSize={0.03} />}
+      {pts.map(({ p, w, ok }) => (
+        <group key={p.name} position={w}>
+          <mesh><sphereGeometry args={[0.025, 16, 12]} /><meshBasicMaterial color={ok ? '#1f6fd1' : '#d33a3a'} /></mesh>
+          <Html center position={[0, 0.07, 0]} distanceFactor={5} zIndexRange={[6, 0]} pointerEvents="none">
+            <div className={`pt-tag ${ok ? '' : 'bad'}`}>{p.name}</div>
+          </Html>
+        </group>
+      ))}
+    </group>
+  );
+}
+
+const tableTop = new THREE.MeshStandardMaterial({ color: '#d8dcd6', roughness: 0.6 });
+const SLOT_X = [-0.45, -0.15, 0.15, 0.45];
+
+export function TableView({ c }: { c: Comp }) {
+  const n = Math.min(4, Math.max(0, Math.round(Number(c.props.boxes))));
+  const preview = useRef<THREE.Group>(null);
+  useFrame(() => { if (preview.current) preview.current.visible = !sim(); });
+  const [W, D] = TABLE_SIZE;
+  return (
+    <group>
+      <mesh position={[0, TABLE_H - 0.02, 0]} material={tableTop} castShadow receiveShadow><boxGeometry args={[W, 0.04, D]} /></mesh>
+      <mesh position={[0, TABLE_H - 0.06, 0]} material={M.alu}><boxGeometry args={[W - 0.04, 0.05, D - 0.04]} /></mesh>
+      {[[-1, -1], [-1, 1], [1, -1], [1, 1]].map(([x, z]) => (
+        <mesh key={`${x}${z}`} position={[x * (W / 2 - 0.05), (TABLE_H - 0.06) / 2, z * (D / 2 - 0.05)]} material={M.alu} castShadow><boxGeometry args={[0.045, TABLE_H - 0.06, 0.045]} /></mesh>
+      ))}
+      <mesh position={[0, 0.12, 0]} material={M.aluDark}><boxGeometry args={[W - 0.1, 0.03, D - 0.1]} /></mesh>
+      <group ref={preview}>
+        {SLOT_X.slice(0, n).map((x) => (
+          <group key={x} position={[x, TABLE_H + BOX_H / 2, 0]}>
+            <mesh material={M.cardboard} castShadow><boxGeometry args={[0.276, BOX_H, 0.32]} /></mesh>
+            <mesh position={[0, BOX_H / 2 + 0.001, 0]} material={M.tape}><boxGeometry args={[0.28, 0.002, 0.06]} /></mesh>
+          </group>
+        ))}
+      </group>
+    </group>
+  );
+}
+
+/** Free boxes in the world (on tables, pallets, the floor, or falling), drawn from the simulation. */
+export function LooseBoxes() {
+  const g = useRef<THREE.Group>(null);
+  useFrame(() => {
+    const boxes = sim()?.looseBoxes ?? [];
+    const a = alpha();
+    g.current?.children.forEach((m, i) => {
+      const b = boxes[i];
+      if (!b) { m.visible = false; return; }
+      m.visible = true;
+      m.position.set(lerp(b.prevPos[0], b.pos[0], a), lerp(b.prevPos[1], b.pos[1], a), lerp(b.prevPos[2], b.pos[2], a));
+      m.rotation.y = b.yaw;
+    });
+  });
+  return (
+    <group ref={g}>
+      {Array.from({ length: 40 }, (_, i) => (
+        <group key={i} visible={false}>
+          <mesh material={M.cardboard} castShadow receiveShadow><boxGeometry args={[0.276, BOX_H, 0.32]} /></mesh>
+          <mesh position={[0, BOX_H / 2 + 0.001, 0]} material={M.tape}><boxGeometry args={[0.28, 0.002, 0.06]} /></mesh>
+        </group>
+      ))}
     </group>
   );
 }

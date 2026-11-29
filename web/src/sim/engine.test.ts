@@ -194,6 +194,60 @@ describe('project templates', () => {
     expect(worst).toBe(true);
   });
 
+  it('cobot: the taught program moves the 4 table boxes to the conveyor, then waits for a refill', () => {
+    const s = new Simulation(build('cobot'));
+    expect(s.issues).toEqual([]);
+    expect(s.looseBoxes).toHaveLength(4);
+    s.toggleOperator('s1');
+    run(s, 2);
+    expect(s.cobots.get('cb1')!.running).toBe(true);
+    let done = -1;
+    for (let i = 0; i < Math.round(120 / s.dt) && done < 0; i++) { s.step(); if (s.plc!.Q[3] === HIGH) done = s.time; }
+    expect(done).toBeGreaterThan(0);
+    expect(s.cobots.get('cb1')!.status).toBe('Programa concluído');
+    expect(s.looseBoxes).toHaveLength(0);
+    run(s, 15);
+    expect(s.plc!.counters[2].cv).toBe(4);
+    expect(s.cobots.get('cb1')!.running).toBe(false);
+    s.setOperator('b1', true); run(s, 0.3); s.setOperator('b1', false);
+    run(s, 1);
+    expect(s.looseBoxes).toHaveLength(4);
+    expect(s.cobots.get('cb1')!.running).toBe(true);
+  });
+
+  it('cobot: every taught point is reachable and a missing point stops the program with a message', async () => {
+    const { pointReachable } = await import('./cobot');
+    const d = build('cobot');
+    const cb = d.components.find((c) => c.id === 'cb1')!;
+    for (const p of cb.program!.points) expect(pointReachable(p)).toBe(true);
+    cb.program!.steps[1] = { op: 'move', point: 'NaoExiste', speed: 50 };
+    const s = new Simulation(d);
+    s.toggleOperator('s1');
+    run(s, 5);
+    expect(s.cobots.get('cb1')!.running).toBe(false);
+    expect(s.cobots.get('cb1')!.status).toContain('NaoExiste');
+  });
+
+  it('cobot: a released box falls and stacks on top of another one', () => {
+    const d = build('cobot');
+    const cb = d.components.find((c) => c.id === 'cb1')!;
+    cb.program = {
+      loop: false,
+      points: [
+        { name: 'A', x: -0.45, y: -0.75, z: 1.2, rz: 0 }, { name: 'PA', x: -0.45, y: -0.75, z: 0.99, rz: 0 },
+        { name: 'B', x: 0.45, y: -0.75, z: 1.4, rz: 0 },
+      ],
+      steps: [{ op: 'move', point: 'A', speed: 80 }, { op: 'move', point: 'PA', speed: 30 }, { op: 'grip' }, { op: 'move', point: 'B', speed: 80 }, { op: 'release' }, { op: 'wait', seconds: 1 }],
+    };
+    const s = new Simulation(d);
+    s.toggleOperator('s1');
+    run(s, 12);
+    const tops = s.looseBoxes.map((b) => Math.round((b.pos[1] + 0.12) * 100) / 100).sort();
+    expect(s.looseBoxes).toHaveLength(4);
+    expect(tops).toContain(1.23); // 0.75 table + 2 boxes of 0.24
+    expect(s.looseBoxes.every((b) => b.resting)).toBe(true);
+  });
+
   it('is deterministic', () => {
     const go = () => { const s = new Simulation(build('esteira')); s.setOperator('b1', true); run(s, 0.2); s.setOperator('b1', false); run(s, 30); return JSON.stringify([...s.conveyors.values()]); };
     expect(go()).toBe(go());

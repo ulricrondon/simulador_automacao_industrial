@@ -7,7 +7,8 @@
 import { DS, HIGH, LOW, newCounter, newTimer, scanLadder, validateProgram, RungTrace, TimerState, CounterState } from '../engine/logic';
 import { DEF, portDef } from '../model/catalog';
 import { Comp, ProjectDoc, PLC_IO, Vec3 } from '../model/types';
-import { ARM, BOX_H, PER_LAYER, PalletState, RobotState, RobotStep, advance, slotLocal, travel } from './robot';
+import { ARM, BOX_H, PALLET_H, PER_LAYER, PalletState, RobotState, RobotStep, advance, slotLocal, travel } from './robot';
+import { CobotState, LooseBox, Support, TABLE_H, TABLE_SIZE, fallBoxes, newCobotState, stepCobot } from './cobot';
 
 export type Value = DS | number;
 export const BOX = 0.3; // box length along the belt, m
@@ -52,6 +53,7 @@ export function toWorld(origin: Comp, lx: number, y: number, lz: number): Vec3 {
   return [origin.pos[0] + c * lx + s * lz, y, origin.pos[2] - s * lx + c * lz];
 }
 const BELT_TOP = 0.72;
+const TABLE_SLOTS = [-0.45, -0.15, 0.15, 0.45];
 
 export class Simulation {
   readonly doc: ProjectDoc;
@@ -70,6 +72,10 @@ export class Simulation {
   pots = new Map<string, number>();
   robots = new Map<string, RobotState>();
   pallets = new Map<string, PalletState>();
+  cobots = new Map<string, CobotState>();
+  looseBoxes: LooseBox[] = [];
+  private nextLoose = 0;
+  private refillPrev = new Map<string, boolean>();
   /** sensor/feeder/pump/valve -> conveyor or tank it acts on, with belt coordinate when relevant */
   bind = new Map<string, { target: string; s?: number }>();
   plc: { id: string; I: DS[]; Q: DS[]; AI: number[]; timers: TimerState[]; counters: CounterState[]; rungs: RungTrace[] } | null = null;
@@ -111,6 +117,8 @@ export class Simulation {
       if (c.type === 'vfd') this.drives.set(c.id, { f: 0, prevF: 0, dir: 0 });
       if (c.type === 'motor') this.motors.set(c.id, { rpm: 0, prevRpm: 0, slip: SLIP_NO_LOAD });
       if (c.type === 'pot') this.pots.set(c.id, num(c, 'initial'));
+      if (c.type === 'cobot') this.cobots.set(c.id, newCobotState(c));
+      if (c.type === 'table') this.fillTable(c);
       if (c.type === 'pallet') this.pallets.set(c.id, { count: 0, cap: num(c, 'layers') * PER_LAYER });
       if (c.type === 'robot') {
         const home = toWorld(c, ARM.home[0], ARM.home[1], 0);
@@ -256,6 +264,11 @@ export class Simulation {
         this.values.set(key(c.id, 'out'), Math.round(q * 10) / 10);
         const k = num(c, 'kfactor');
         this.values.set(key(c.id, 'pulse'), Math.floor(this.meters.get(c.id)!.volume * k * 2) % 2 === 1 ? HIGH : LOW);
+      } else if (c.type === 'cobot') {
+        const k = this.cobots.get(c.id)!;
+        this.values.set(key(c.id, 'busy'), k.running ? HIGH : LOW);
+        this.values.set(key(c.id, 'done'), this.tick < k.doneUntil ? HIGH : LOW);
+        this.values.set(key(c.id, 'out1'), k.out1 ? HIGH : LOW);
       } else if (c.type === 'robot') {
         const r = this.robots.get(c.id)!;
         const pal = this.pallets.get(this.robotPallet.get(c.id) ?? '');
@@ -362,6 +375,23 @@ export class Simulation {
     }
     // robots after the conveyors have moved (the box they pick is where the belt left it)
     for (const c of this.sorted()) if (c.type === 'robot') this.stepRobot(c, dt);
+    // tables refilled by the operator, then cobots, then gravity on loose boxes
+    for (const c of this.sorted()) {
+      if (c.type !== 'table') continue;
+      const on = this.isOn(c.id, 'refill');
+      if (on && !this.refillPrev.get(c.id)) this.fillTable(c);
+      this.refillPrev.set(c.id, on);
+    }
+    for (const c of this.sorted()) {
+      if (c.type !== 'cobot') continue;
+      stepCobot(c, this.cobots.get(c.id)!, {
+        tick: this.tick, dt,
+        input: (p) => this.isOn(c.id, p),
+        takeBoxAt: (p) => this.takeBoxAt(p),
+        dropBox: (center, yaw) => { this.looseBoxes.push({ id: this.nextLoose++, pos: [...center], prevPos: [...center], yaw, vy: 0, resting: false }); },
+      });
+    }
+    fallBoxes(this.looseBoxes, dt, (b) => this.supportUnder(b), (b, cvId) => this.boxOntoConveyor(b, cvId));
     // motors after their inverters
     for (const c of this.sorted()) {
       if (c.type !== 'motor') continue;
@@ -412,6 +442,61 @@ export class Simulation {
       this.history.push({ t: this.tick * dt, I: this.plc.I, Q: this.plc.Q, AI: this.plc.AI });
       if (this.history.length > this.historyCap) this.history.shift();
     }
+  }
+
+  /** Removes the table's boxes and lays out a fresh row of them. */
+  private fillTable(c: Comp) {
+    const inside = (b: LooseBox) => { const { lx, lz } = toLocal(c, b.pos[0], b.pos[2]); return Math.abs(lx) < TABLE_SIZE[0] / 2 && Math.abs(lz) < TABLE_SIZE[1] / 2; };
+    this.looseBoxes = this.looseBoxes.filter((b) => !inside(b));
+    const n = Math.min(4, Math.max(0, Math.round(num(c, 'boxes'))));
+    for (let i = 0; i < n; i++) {
+      const p = toWorld(c, TABLE_SLOTS[i], TABLE_H + BOX_H / 2, 0);
+      this.looseBoxes.push({ id: this.nextLoose++, pos: p, prevPos: [...p], yaw: c.rot, vy: 0, resting: true });
+    }
+  }
+
+  /** Highest surface under a loose box: floor, table, pallet, belt or another box. */
+  private supportUnder(b: LooseBox): Support {
+    let best: Support = { top: 0 };
+    const consider = (s: Support) => { if (s.top > best.top && s.top <= b.pos[1] - BOX_H / 2 + 0.02) best = s; };
+    for (const c of this.doc.components) {
+      const { lx, lz } = toLocal(c, b.pos[0], b.pos[2]);
+      if (c.type === 'table' && Math.abs(lx) < TABLE_SIZE[0] / 2 && Math.abs(lz) < TABLE_SIZE[1] / 2) consider({ top: TABLE_H });
+      if (c.type === 'pallet' && Math.abs(lx) < 0.5 && Math.abs(lz) < 0.47) {
+        const n = this.pallets.get(c.id)?.count ?? 0; // boxes stacked by a palletizer count too
+        consider({ top: n ? PALLET_H + Math.ceil(n / PER_LAYER) * BOX_H : PALLET_H });
+      }
+      if (c.type === 'conveyor' && Math.abs(lx) < num(c, 'length') / 2 && Math.abs(lz) < 0.26) consider({ top: BELT_TOP, conveyor: c.id });
+    }
+    for (const o of this.looseBoxes) {
+      if (o === b || !o.resting) continue;
+      if (Math.abs(o.pos[0] - b.pos[0]) < 0.2 && Math.abs(o.pos[2] - b.pos[2]) < 0.2) consider({ top: o.pos[1] + BOX_H / 2 });
+    }
+    return best;
+  }
+
+  /** A box that lands on a belt becomes a belt item and travels with it. */
+  private boxOntoConveyor(b: LooseBox, cvId: string) {
+    const c = this.comp(cvId)!, cv = this.conveyors.get(cvId)!;
+    const { lx } = toLocal(c, b.pos[0], b.pos[2]);
+    cv.items.push({ id: this.nextItem++, s: lx + num(c, 'length') / 2, born: this.tick - 100 });
+    this.looseBoxes = this.looseBoxes.filter((x) => x !== b);
+  }
+
+  /** Box whose top centre is under the suction cup (belt items and loose boxes). */
+  private takeBoxAt(p: Vec3): number | null {
+    const near = (top: Vec3) => Math.hypot(top[0] - p[0], top[2] - p[2]) < 0.09 && Math.abs(top[1] - p[1]) < 0.06;
+    let best: LooseBox | null = null;
+    for (const b of this.looseBoxes) if (near([b.pos[0], b.pos[1] + BOX_H / 2, b.pos[2]]) && (!best || b.pos[1] > best.pos[1])) best = b;
+    if (best) { this.looseBoxes = this.looseBoxes.filter((x) => x !== best); return best.yaw; }
+    for (const c of this.sorted()) {
+      if (c.type !== 'conveyor') continue;
+      const cv = this.conveyors.get(c.id)!;
+      const L = num(c, 'length');
+      const it = cv.items.find((i) => near(toWorld(c, i.s - L / 2, BELT_TOP + BOX_H, 0)));
+      if (it) { cv.items = cv.items.filter((i) => i !== it); return c.rot; }
+    }
+    return null;
   }
 
   private stepRobot(c: Comp, dt: number) {

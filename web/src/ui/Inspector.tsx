@@ -4,6 +4,7 @@ import { HIGH } from '../engine/logic';
 import { DEF } from '../model/catalog';
 import { Comp, ProjectDoc } from '../model/types';
 import { CompIcon } from './icons';
+import { CobotPanel } from './CobotPanel';
 
 /** Human name of what is wired to a PLC port, e.g. "B1 Liga". */
 export function wiredName(doc: ProjectDoc, plcId: string, port: string): string | null {
@@ -119,6 +120,7 @@ export function Inspector() {
           ))}
         </fieldset>
       )}
+      {c.type === 'cobot' && <CobotPanel c={c} />}
       <fieldset disabled={ro}>
         <legend>{c.type === 'plc' ? 'Bornes do CLP' : 'Ligação ao CLP'}</legend>
         {c.type === 'plc' ? <PlcTable doc={doc} plcId={c.id} /> : <Wiring c={c} doc={doc} />}

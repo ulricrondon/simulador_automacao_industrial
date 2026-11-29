@@ -7,14 +7,26 @@ export const PALLET_H = 0.15;
 export const PER_LAYER = 4; // 2 x 2 pattern
 
 /** Arm geometry, metres, in the robot's local frame (x forward, y up). */
-export const ARM = {
+export interface ArmGeom { shoulderY: number; shoulderX: number; l1: number; l2: number; wristDrop: number; grip: number; home: [number, number] }
+export const ARM: ArmGeom = {
   shoulderY: 0.78,
   shoulderX: 0.12,
   l1: 1.0,
   l2: 1.1,
   wristDrop: 0.18, // wrist joint to tool flange
   grip: 0.1, // flange to suction face
-  home: [1.0, 1.45] as [number, number], // tool point: forward, height
+  home: [1.0, 1.45], // tool point: forward, height
+};
+/** Collaborative 6-axis arm on a 0.7 m pedestal (UR10-class reach, about 1.2 m). */
+export const COBOT_PEDESTAL = 0.7;
+export const COBOT_ARM: ArmGeom = {
+  shoulderY: COBOT_PEDESTAL + 0.18,
+  shoulderX: 0,
+  l1: 0.61,
+  l2: 0.57,
+  wristDrop: 0.12,
+  grip: 0.09,
+  home: [0.35, 1.25],
 };
 
 export type RobotAction = 'grip' | 'release';
@@ -69,7 +81,8 @@ export function advance(r: RobotState, dt: number, onAction: (a: RobotAction) =>
 }
 
 /** Joint positions for a tool point in the robot's local frame (elbow-up, tool kept vertical). */
-export function solveArm(lx: number, ly: number, lz: number) {
+export function solveArm(lx: number, ly: number, lz: number, arm: ArmGeom = ARM) {
+  const ARM = arm;
   const yaw = Math.atan2(-lz, lx);
   const r = Math.hypot(lx, lz) - ARM.shoulderX;
   const wy = ly + ARM.grip + ARM.wristDrop;

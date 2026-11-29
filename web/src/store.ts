@@ -2,7 +2,8 @@ import { useSyncExternalStore } from 'react';
 import { Simulation } from './sim/engine';
 import { Pacer } from './engine/pacer';
 import { DEF, portDef } from './model/catalog';
-import { Comp, ProjectDoc, PropValue, Vec3, Wire } from './model/types';
+import { CobotProgram, Comp, ProjectDoc, PropValue, Vec3, Wire } from './model/types';
+import { COBOT_ARM } from './sim/robot';
 import { TEMPLATES, blankProject } from './model/projects';
 import { parse, serialize } from './model/file';
 
@@ -14,6 +15,12 @@ export class Runner extends Pacer {
 }
 
 export type Tab = 'props' | 'ladder' | 'project';
+export interface TeachPose { x: number; y: number; z: number; rz: number }
+export const defaultCobotProgram = (): CobotProgram => ({
+  points: [{ name: 'Casa', x: COBOT_ARM.home[0], y: 0, z: COBOT_ARM.home[1], rz: 0 }],
+  steps: [{ op: 'move', point: 'Casa', speed: 50 }],
+  loop: false,
+});
 interface State {
   doc: ProjectDoc;
   selected: string | null;
@@ -26,6 +33,8 @@ interface State {
   future: ProjectDoc[];
   savedAt: string;
   signalsOpen: boolean;
+  /** jog pose of each cobot while teaching (robot base frame, editor only) */
+  teach: Record<string, TeachPose>;
   fitToken: number; // bump to re-frame the camera on the project
 }
 
@@ -40,7 +49,7 @@ function initialDoc(): ProjectDoc {
 
 let state: State = {
   doc: initialDoc(), selected: null, runner: null, tab: 'project', gallery: false, labels: true,
-  error: null, past: [], future: [], savedAt: '', signalsOpen: true, fitToken: 0,
+  error: null, past: [], future: [], savedAt: '', signalsOpen: true, fitToken: 0, teach: {},
 };
 let version = 0;
 const listeners = new Set<() => void>();
@@ -91,7 +100,7 @@ export const actions = {
       return;
     }
     const id = uid(type);
-    commit((d) => { d.components.push({ id, type, name: nextName(type, d), pos, rot: 0, props: { ...DEF[type].defaults } }); });
+    commit((d) => { d.components.push({ id, type, name: nextName(type, d), pos, rot: 0, props: { ...DEF[type].defaults }, ...(type === 'cobot' ? { program: defaultCobotProgram() } : {}) }); });
     set({ selected: id, tab: 'props' });
   },
   move(id: string, pos: Vec3) { commit((d) => { const c = d.components.find((x) => x.id === id); if (c) c.pos = pos; }); },
@@ -167,6 +176,10 @@ export const actions = {
   touch() { set({}); },
   toggleSignals() { set({ signalsOpen: !state.signalsOpen }); },
   fitView() { set({ fitToken: state.fitToken + 1 }); },
+  setTeach(id: string, pose: TeachPose) { set({ teach: { ...state.teach, [id]: pose } }); },
+  setCobotProgram(id: string, mutate: (p: CobotProgram) => void) {
+    commit((d) => { const c = d.components.find((x) => x.id === id); if (c) { c.program ??= defaultCobotProgram(); mutate(c.program); } });
+  },
 };
 
 export const compById = (id: string | null): Comp | undefined => state.doc.components.find((c) => c.id === id);

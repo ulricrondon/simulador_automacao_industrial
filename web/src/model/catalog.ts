@@ -236,6 +236,25 @@ export const CATALOG: CompDef[] = [
     props: [], defaults: {}, footprint: [0.8, 0.8],
   },
   {
+    type: 'cobot', name: 'Robô colaborativo (programável)', prefix: 'CB', category: 'Robótica',
+    description: 'Braço de 6 eixos com ventosa, sobre pedestal. Você ensina pontos movendo o braço com os botões do pendant e monta o programa: mover até um ponto, ligar ou desligar o vácuo, esperar e trocar sinais com o CLP. O programa roda quando INICIAR liga.',
+    ports: [
+      { id: 'start', label: 'INICIAR programa', dir: 'in', kind: 'digital' },
+      { id: 'in1', label: 'Entrada IN1', dir: 'in', kind: 'digital' },
+      { id: 'busy', label: 'Executando', dir: 'out', kind: 'digital' },
+      { id: 'done', label: 'Programa concluído (pulso)', dir: 'out', kind: 'digital' },
+      { id: 'out1', label: 'Saída OUT1', dir: 'out', kind: 'digital' },
+    ],
+    props: [], defaults: {}, footprint: [0.5, 0.5],
+  },
+  {
+    type: 'table', name: 'Mesa de trabalho', prefix: 'MT', category: 'Robótica',
+    description: 'Mesa de 1,2 × 0,8 m. Começa com até 4 caixas enfileiradas; um sinal em REPOR coloca as caixas de volta.',
+    ports: [{ id: 'refill', label: 'Repor caixas', dir: 'in', kind: 'digital' }],
+    props: [{ key: 'boxes', label: 'Caixas iniciais', type: 'number', min: 0, max: 4, step: 1, unit: 'caixas' }],
+    defaults: { boxes: 4 }, footprint: [1.2, 0.8],
+  },
+  {
     type: 'pallet', name: 'Palete', prefix: 'PL', category: 'Robótica',
     description: 'Palete de madeira onde o robô mais próximo empilha as caixas, 4 por camada.',
     ports: [],

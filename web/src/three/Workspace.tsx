@@ -9,6 +9,7 @@ import { HIGH } from '../engine/logic';
 import { VIEWS, TANK_BASE, TANK_H, TANK_R, LINE_Y } from './views';
 import { worldAnchor } from './anchors';
 import { M } from './materials';
+import { CobotPoints, LooseBoxes } from './robotViews';
 
 /** Lets the HTML library drop a component at the ground point under the cursor. */
 export const groundPicker: { pick: ((x: number, y: number) => Vec3 | null) | null } = { pick: null };
@@ -34,7 +35,7 @@ function DropHelper() {
 /** Screen-space de-cluttering: labels that would overlap a more important one are hidden. */
 const labelReg = new Map<string, { el: HTMLDivElement; prio: number }>();
 let hoveredId: string | null = null;
-const BIG = new Set(['plc', 'conveyor', 'tank', 'elevator', 'motor', 'traffic', 'vfd', 'pump', 'robot', 'pallet']);
+const BIG = new Set(['plc', 'conveyor', 'tank', 'elevator', 'motor', 'traffic', 'vfd', 'pump', 'robot', 'pallet', 'cobot']);
 
 function LabelLayout() {
   const n = useRef(0);
@@ -87,7 +88,7 @@ function Label({ c, prio }: { c: Comp; prio: number }) {
   const value = useRef<HTMLSpanElement>(null);
   // Html renders its children in a separate root, so register through a callback ref.
   const box = (el: HTMLDivElement | null) => { if (el) labelReg.set(c.id, { el, prio }); else labelReg.delete(c.id); };
-  const h = c.type === 'traffic' ? 2.65 : c.type === 'pedlight' ? 2.1 : c.type === 'tank' ? TANK_BASE + TANK_H + 0.25 : c.type === 'plc' ? 1.55 : c.type === 'transmitter' ? 1.85 : c.type === 'feeder' ? 1.8 : c.type === 'conveyor' ? 1.0 : c.type === 'heater' || c.type === 'pt100' ? 1.95 : c.type === 'elevator' ? Number(c.props.height) + 1.45 : c.type === 'ctrlvalve' ? 1.05 : c.type === 'flowmeter' ? 0.9 : c.type === 'motor' ? 0.75 : c.type === 'vfd' ? 1.4 : c.type === 'robot' ? 2.05 : c.type === 'pallet' ? 1.15 : c.type === 'fence' ? 1.75 : 1.1;
+  const h = c.type === 'traffic' ? 2.65 : c.type === 'pedlight' ? 2.1 : c.type === 'tank' ? TANK_BASE + TANK_H + 0.25 : c.type === 'plc' ? 1.55 : c.type === 'transmitter' ? 1.85 : c.type === 'feeder' ? 1.8 : c.type === 'conveyor' ? 1.0 : c.type === 'heater' || c.type === 'pt100' ? 1.95 : c.type === 'elevator' ? Number(c.props.height) + 1.45 : c.type === 'ctrlvalve' ? 1.05 : c.type === 'flowmeter' ? 0.9 : c.type === 'motor' ? 0.75 : c.type === 'vfd' ? 1.4 : c.type === 'robot' ? 2.05 : c.type === 'cobot' ? 1.75 : c.type === 'table' ? 1.25 : c.type === 'pallet' ? 1.15 : c.type === 'fence' ? 1.75 : 1.1;
   useFrame(() => {
     const s = getState().runner?.sim;
     if (!value.current) return;
@@ -104,6 +105,9 @@ function Label({ c, prio }: { c: Comp; prio: number }) {
       const r = s.robots.get(c.id);
       const n = r ? r.i : 0;
       if (r) text = r.busy ? (n <= 2 ? 'indo pegar' : n <= 4 ? 'pegando' : n <= 6 ? 'levando ao palete' : n <= 7 ? 'depositando' : 'voltando') : 'em repouso';
+    } else if (s && c.type === 'cobot') {
+      const k = s.cobots.get(c.id);
+      if (k) text = k.running ? `passo ${k.pc + 1} · ${k.status.toLowerCase()}` : k.status.toLowerCase();
     } else if (s && c.type === 'pallet') {
       const p = s.pallets.get(c.id);
       if (p) text = `${p.count}/${p.cap} caixas${p.count >= p.cap ? ' · completo' : ''}`;
@@ -277,6 +281,8 @@ function Scene() {
   return (
     <>
       {doc.components.map((c) => <Placed key={c.id} c={c} selected={c.id === selected} onRef={onRef} />)}
+      <LooseBoxes />
+      {!runner && doc.components.filter((c) => c.type === 'cobot' && c.id === selected).map((c) => <CobotPoints key={c.id} c={c} />)}
       <Cables />
       <Pipes />
       {target && selected && (

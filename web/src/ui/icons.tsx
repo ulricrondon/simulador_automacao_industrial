@@ -2,6 +2,8 @@
 const S = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinejoin: 'round' as const, strokeLinecap: 'round' as const };
 
 const shapes: Record<string, JSX.Element> = {
+  cobot: (<g {...S}><rect x="9" y="33" width="10" height="3" fill="#8e979f" /><path d="M14 33V25" strokeWidth="4" stroke="#8e979f" /><circle cx="14" cy="23" r="3" fill="#1f3b5c" /><path d="M14 23L20 11L31 15" strokeWidth="3.6" stroke="#c9ced6" /><circle cx="20" cy="11" r="2.6" fill="#1f3b5c" /><circle cx="31" cy="15" r="2.2" fill="#1f3b5c" /><path d="M31 17v6M28 24h6" /></g>),
+  table: (<g {...S}><rect x="4" y="16" width="32" height="4" fill="#d8dcd6" /><path d="M7 20v14M33 20v14" strokeWidth="2.2" /><rect x="8" y="9" width="7" height="7" fill="#b98c5a" /><rect x="17" y="9" width="7" height="7" fill="#b98c5a" /></g>),
   robot: (<g {...S}><rect x="8" y="32" width="14" height="4" fill="#3a3f45" /><path d="M15 32v-6" strokeWidth="4" stroke="#3a3f45" /><path d="M15 24L22 9L33 14" strokeWidth="3.4" stroke="#2d63a6" /><path d="M33 14v8" /><rect x="29" y="22" width="8" height="2.5" fill="#8e979f" /><rect x="29.5" y="25" width="7" height="6" fill="#b98c5a" /></g>),
   pallet: (<g {...S}><path d="M4 32h32M4 36h32M7 32v4M20 32v4M33 32v4" stroke="#a07a45" strokeWidth="2" /><rect x="8" y="22" width="11" height="9" fill="#b98c5a" /><rect x="21" y="22" width="11" height="9" fill="#b98c5a" /><rect x="14" y="12" width="11" height="9" fill="#b98c5a" /></g>),
   fence: (<g {...S}><path d="M6 6v30M34 6v30" stroke="#f2b705" strokeWidth="3" /><path d="M6 10h28M6 34h28M10 10v24M14 10v24M18 10v24M22 10v24M26 10v24M30 10v24M6 16h28M6 22h28M6 28h28" strokeWidth="0.8" /></g>),

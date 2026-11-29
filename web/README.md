@@ -9,7 +9,7 @@ npm test
 ```
 
 ## Como usar
-- **Projetos**: abre a biblioteca de projetos prontos (os 7 projetos da folha de atividades e a célula de paletização robotizada) ou um projeto em branco.
+- **Projetos**: abre a biblioteca de projetos prontos (os 7 projetos da folha de atividades, a célula de paletização robotizada e o robô colaborativo programável por pontos) ou um projeto em branco.
 - **Componentes** (esquerda): arraste para a bancada ou clique para adicionar. Sensores, bombas, válvulas e alimentadores atuam no equipamento mais próximo.
 - **Componente** (direita): propriedades e ligação de cada porta a um borne do CLP (I0–I7, Q0–Q7, AI0–AI1).
 - **Programa Ladder**: degraus com contatos NA/NF, ramos em paralelo, bobina, temporizador TON, contador CTU, comparação de contagem e comparação analógica com valor fixo ou entre entradas (ex.: AI0 < 58 °C, AI0 < AI1 − 20).

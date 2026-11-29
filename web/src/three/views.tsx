@@ -7,7 +7,7 @@ import { HIGH } from '../engine/logic';
 import { BOX, LIMIT_TRIP } from '../sim/engine';
 import { Comp } from '../model/types';
 import { M, LAMP, lensMaterial } from './materials';
-import { RobotView, PalletView, FenceView } from './robotViews';
+import { RobotView, PalletView, FenceView, CobotView, TableView } from './robotViews';
 
 const sim = () => getState().runner?.sim ?? null;
 const alpha = () => getState().runner?.alpha ?? 1;
@@ -687,7 +687,7 @@ export function PotView({ c }: { c: Comp }) {
 }
 
 export const VIEWS: Record<string, (p: { c: Comp }) => JSX.Element> = {
-  robot: RobotView, pallet: PalletView, fence: FenceView,
+  robot: RobotView, pallet: PalletView, fence: FenceView, cobot: CobotView, table: TableView,
   motor: MotorView, vfd: VfdView, pot: PotView,
   flowmeter: FlowmeterView, ctrlvalve: CtrlValveView,
   elevator: ElevatorView,

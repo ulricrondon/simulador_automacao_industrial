@@ -1,6 +1,6 @@
 import { CompareOp, Contact, Rung } from '../engine/logic';
 import { DEF } from './catalog';
-import { Comp, ProjectDoc, PropValue, Vec3, Wire, emptyProgram } from './types';
+import { CobotPoint, CobotStep, Comp, ProjectDoc, PropValue, Vec3, Wire, emptyProgram } from './types';
 
 const comp = (id: string, type: string, name: string, pos: Vec3, props: Record<string, PropValue> = {}, rot = 0): Comp =>
   ({ id, type, name, pos, rot, props: { ...DEF[type].defaults, ...props } });
@@ -293,6 +293,63 @@ TEMPLATES.push({
     { id: 'r4', label: 'Palete completo', coil: 3, branches: [[CV(2, '>=', 12)]] },
     { id: 'r5', label: 'Troca do palete: o robô recebe um palete vazio', coil: 4, branches: [[I(4)]] },
     { id: 'r6', label: 'Sinalizador de robô em ciclo', coil: 5, branches: [[I(0), I(2, true)]] },
+  ]),
+});
+
+// ---------------------------------------------------------------------------------------------
+// 9: collaborative robot taught by points: table -> conveyor pick and place
+const cobotInfo = {
+  id: 'cobot', number: 9, title: 'Robô colaborativo: pick and place por pontos',
+  summary: 'O cobot foi ensinado ponto a ponto: pega as 4 caixas da mesa, uma de cada vez, e as coloca na esteira. O CLP dá o INICIAR, conta as caixas que passam no sensor e acende "mesa vazia" quando o programa termina. Selecione o robô para ver os pontos e o programa.',
+  inputs: ['Robô executando', 'Programa concluído', 'Sensor da esteira', 'Chave automático', 'Botão repor caixas'],
+  outputs: ['Iniciar programa do robô', 'Motor da esteira', 'Repor caixas na mesa', 'Mesa vazia', 'Robô trabalhando'],
+  challenge: 'Ensine um novo ponto com o pendant e mude o programa para empilhar as caixas na mesa em vez de levá-las à esteira. Depois reduza o tempo de ciclo ajustando velocidades e pontos de aproximação.',
+};
+const SLOT_X = [-0.45, -0.15, 0.15, 0.45];
+const cobotPoints: CobotPoint[] = [
+  { name: 'Casa', x: 0.35, y: 0, z: 1.25, rz: 0 },
+  { name: 'Passagem', x: 0.55, y: 0, z: 1.2, rz: 0 },
+  { name: 'Aprox_esteira', x: 0, y: 0.85, z: 1.2, rz: 0 },
+  { name: 'Solta_esteira', x: 0, y: 0.85, z: 0.98, rz: 0 },
+  ...SLOT_X.flatMap((x, i): CobotPoint[] => [
+    { name: `Aprox_C${i + 1}`, x, y: -0.75, z: 1.2, rz: 0 },
+    { name: `Pega_C${i + 1}`, x, y: -0.75, z: 0.99, rz: 0 },
+  ]),
+];
+const mv = (point: string, speed: number): CobotStep => ({ op: 'move', point, speed });
+const cobotSteps: CobotStep[] = [
+  mv('Casa', 60),
+  ...SLOT_X.flatMap((_, i): CobotStep[] => [
+    mv(`Aprox_C${i + 1}`, 80), mv(`Pega_C${i + 1}`, 30), { op: 'grip' }, mv(`Aprox_C${i + 1}`, 50),
+    mv('Passagem', 80), mv('Aprox_esteira', 80), mv('Solta_esteira', 30), { op: 'release' }, mv('Aprox_esteira', 50), mv('Passagem', 80),
+  ]),
+  mv('Casa', 60),
+];
+
+TEMPLATES.push({
+  ...cobotInfo, ready: true,
+  build: () => doc(cobotInfo, [
+    comp('plc', 'plc', 'CLP1', [-2.2, 0, -1.9]),
+    { ...comp('cb1', 'cobot', 'CB1 Cobot', [0, 0, 0]), program: { points: structuredClone(cobotPoints), steps: structuredClone(cobotSteps), loop: false } },
+    comp('mt1', 'table', 'MT1 Mesa', [0, 0, 0.75], { boxes: 4 }),
+    comp('m1', 'conveyor', 'M1 Esteira de saída', [0.3, 0, -0.85], { length: 3, speed: 0.3 }),
+    comp('sf1', 'photo', 'SF1 Saída', [1.5, 0, -1.4]),
+    comp('s1', 'selector', 'S1 Automático', [-2.8, 0, 0.4]),
+    comp('b1', 'pushbutton', 'B1 Repor caixas', [-2.8, 0, 0.8], { color: 'yellow' }),
+    comp('h1', 'lamp', 'H1 Mesa vazia', [-1.2, 0, -1.9], { color: 'blue' }),
+    comp('h2', 'lamp', 'H2 Robô trabalhando', [-0.8, 0, -1.9], { color: 'yellow' }),
+  ], [
+    wire('s1', 'out', 'plc', 'I0'), wire('b1', 'out', 'plc', 'I1'), wire('cb1', 'busy', 'plc', 'I2'),
+    wire('cb1', 'done', 'plc', 'I3'), wire('sf1', 'out', 'plc', 'I4'),
+    wire('plc', 'Q0', 'm1', 'motor'), wire('plc', 'Q1', 'cb1', 'start'), wire('plc', 'Q3', 'h1', 'in'),
+    wire('plc', 'Q4', 'mt1', 'refill'), wire('plc', 'Q5', 'h2', 'in'),
+  ], [
+    { id: 'r1', label: 'Esteira de saída anda em automático', coil: 0, branches: [[I(0)]] },
+    { id: 'r2', label: 'INICIAR o programa do robô (parado, sem pulso de fim e mesa não vazia)', coil: 1, branches: [[I(0), I(2, true), I(3, true), Q(3, true)]] },
+    { id: 'r3', label: 'Conta as caixas que passam no sensor de saída', coil: 2, branches: [[I(4)]], ctu: { pv: 4, reset: I(1) } },
+    { id: 'r4', label: 'Mesa vazia: memoriza o fim do programa até repor as caixas', coil: 3, branches: [[I(3)], [Q(3), I(1, true)]] },
+    { id: 'r5', label: 'Repor as caixas na mesa', coil: 4, branches: [[I(1)]] },
+    { id: 'r6', label: 'Sinalizador de robô trabalhando', coil: 5, branches: [[I(2)]] },
   ]),
 });
 

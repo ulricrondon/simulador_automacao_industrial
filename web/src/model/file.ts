@@ -22,6 +22,11 @@ export function parse(text: string): ProjectDoc {
     if (ids.has(c.id)) throw new Error(`Componente repetido no arquivo: "${c.id}".`);
     ids.add(c.id);
     c.props = { ...DEF[c.type].defaults, ...c.props };
+    if (c.type === 'cobot') {
+      const pr = c.program;
+      if (!pr || !Array.isArray(pr.points) || !Array.isArray(pr.steps)) throw new Error(`O robô "${c.name}" está sem programa válido no arquivo.`);
+      pr.loop = !!pr.loop;
+    }
   }
   for (const w of d.wires) {
     if (!ids.has(w.a.c) || !ids.has(w.b.c)) throw new Error('Há uma ligação apontando para um componente que não existe.');
