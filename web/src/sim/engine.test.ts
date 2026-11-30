@@ -248,6 +248,40 @@ describe('project templates', () => {
     expect(s.looseBoxes.every((b) => b.resting)).toBe(true);
   });
 
+  it('separacao: blue and metal boxes are diverted, only brown ones reach the end', () => {
+    const s = new Simulation(build('separacao'));
+    expect(s.issues).toEqual([]);
+    s.setOperator('ihm:b1', true); run(s, 0.2); s.setOperator('ihm:b1', false);
+    run(s, 70);
+    const c = s.plc!.counters;
+    expect(c[3].cv).toBeGreaterThan(3); // blue seen
+    expect(c[4].cv).toBeGreaterThan(1); // metal seen
+    expect(s.cylinders.get('cl1')!.ejected).toBe(c[3].cv);
+    expect(s.cylinders.get('cl2')!.ejected).toBe(c[4].cv);
+    expect(s.looseBoxes.every((b) => b.kind !== 'parda')).toBe(true);
+    expect(c[5].cv).toBeGreaterThan(3); // brown boxes reached the end
+    // emergency stops the line and resets the run memory
+    s.toggleOperator('em1'); run(s, 0.3);
+    expect(s.read('m1', 'motor')).toBe(LOW);
+    expect(s.read('ihm', 'l4')).toBe(HIGH);
+  });
+
+  it('sequencia: one start runs A+ B+ B- A- in order and counts one cycle', () => {
+    const s = new Simulation(build('sequencia'));
+    const pos = () => [s.cylinders.get('ca')!.pos, s.cylinders.get('cb')!.pos];
+    const order: string[] = [];
+    let last = '';
+    s.setOperator('ihm:b1', true); run(s, 0.2); s.setOperator('ihm:b1', false);
+    for (let i = 0; i < Math.round(6 / s.dt); i++) {
+      s.step();
+      const [a, b] = pos();
+      const st = `${a > 0.98 ? 'A1' : a < 0.02 ? 'A0' : 'A~'} ${b > 0.98 ? 'B1' : b < 0.02 ? 'B0' : 'B~'}`;
+      if (!st.includes('~') && st !== last) { order.push(st); last = st; }
+    }
+    expect(order).toEqual(['A1 B0', 'A1 B1', 'A1 B0', 'A0 B0']); // A+ B+ B- A-
+    expect(s.plc!.counters[3].cv).toBe(1);
+  });
+
   it('is deterministic', () => {
     const go = () => { const s = new Simulation(build('esteira')); s.setOperator('b1', true); run(s, 0.2); s.setOperator('b1', false); run(s, 30); return JSON.stringify([...s.conveyors.values()]); };
     expect(go()).toBe(go());

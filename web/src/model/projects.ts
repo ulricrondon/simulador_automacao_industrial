@@ -353,6 +353,85 @@ TEMPLATES.push({
   ]),
 });
 
+// ---------------------------------------------------------------------------------------------
+// 10: sorting by colour and material, 11: pneumatic sequence A+ B+ B- A-
+const sortInfo = {
+  id: 'separacao', number: 10, title: 'Separação de peças por cor e material',
+  summary: 'Caixas pardas, azuis e metálicas chegam misturadas. O sensor de cor manda o cilindro 1 desviar as azuis; o sensor indutivo manda o cilindro 2 desviar as metálicas. Só as pardas chegam ao fim. A IHM liga e desliga a linha, e o botão de emergência para tudo.',
+  inputs: ['Botões da IHM', 'Sensor de cor', 'Sensor indutivo', 'Sensor de fim de linha', 'Emergência'],
+  outputs: ['Motor da esteira', 'Cilindros de desvio', 'Indicadores da IHM'],
+  challenge: 'Conte quantas peças de cada tipo passaram e calcule a porcentagem de cada uma. Depois descubra o menor tempo de pulso (TP) que ainda desvia todas as caixas.',
+};
+const seqInfo = {
+  id: 'sequencia', number: 11, title: 'Sequência pneumática A+ B+ B− A−',
+  summary: 'Estação de fixação e estampagem: o cilindro A prende a peça, o B estampa e volta, e só então A solta. A sequência é feita com SET/RESET e uma memória de etapa, lendo os sensores de fim de curso. A partida é pela IHM.',
+  inputs: ['Botão de partida (IHM)', 'Sensores a0, a1, b0, b1', 'Emergência'],
+  outputs: ['Solenoide do cilindro A', 'Solenoide do cilindro B', 'Indicadores da IHM'],
+  challenge: 'Desenhe o diagrama trajeto-passo da sequência e meça o tempo de um ciclo completo. Depois mude para A+ B+ A− B− e veja o que precisa mudar no programa.',
+};
+
+TEMPLATES.push({
+  ...sortInfo, ready: true,
+  build: () => doc(sortInfo, [
+    comp('plc', 'plc', 'CLP1', [-2.6, 0, -1.6]),
+    comp('ihm', 'hmi', 'IHM1 Operação', [-1.5, 0, -1.55], { b1: 'Partida', b2: 'Parada', b3: '—', b4: '—', l1: 'Em operação', l2: 'Desvio azul', l3: 'Desvio metal', l4: 'Emergência' }),
+    comp('em1', 'estop', 'EM1 Emergência', [-3.1, 0, 0.3]),
+    comp('m1', 'conveyor', 'M1 Esteira', [0, 0, 0], { length: 4, speed: 0.3 }),
+    comp('al', 'feeder', 'AL1 Alimentador', [-1.6, 0, 0], { interval: 2.5, mix: 'mista' }),
+    comp('sc1', 'colorsensor', 'SC1 Cor azul', [-0.42, 0, -0.55], { color: 'azul' }),
+    comp('cl1', 'cylinder', 'CL1 Desvio azul', [-0.2, 0, -0.8], { valve: 'mono', time: 0.4 }),
+    comp('si1', 'inductive', 'SI1 Metal', [0.63, 0, -0.55]),
+    comp('cl2', 'cylinder', 'CL2 Desvio metal', [0.85, 0, -0.8], { valve: 'mono', time: 0.4 }),
+    comp('sf1', 'photo', 'SF1 Fim de linha', [1.7, 0, -0.55]),
+  ], [
+    wire('ihm', 'b1', 'plc', 'I0'), wire('ihm', 'b2', 'plc', 'I1'), wire('sc1', 'out', 'plc', 'I2'), wire('si1', 'out', 'plc', 'I3'),
+    wire('sf1', 'out', 'plc', 'I4'), wire('em1', 'out', 'plc', 'I5'),
+    wire('plc', 'Q0', 'm1', 'motor'), wire('plc', 'Q1', 'cl1', 'extend'), wire('plc', 'Q2', 'cl2', 'extend'),
+    wire('plc', 'Q7', 'ihm', 'l1'), wire('plc', 'Q1', 'ihm', 'l2'), wire('plc', 'Q2', 'ihm', 'l3'), wire('plc', 'Q6', 'ihm', 'l4'),
+  ], [
+    { id: 'r1', label: 'Partida pela IHM liga a linha (com emergência liberada)', coil: 7, mode: 'set', branches: [[I(0), I(5)]] },
+    { id: 'r2', label: 'Parada pela IHM desliga a linha', coil: 7, mode: 'reset', branches: [[I(1)]] },
+    { id: 'r3', label: 'Emergência acionada desliga a linha', coil: 7, mode: 'reset', branches: [[I(5, true)]] },
+    { id: 'r4', label: 'Motor da esteira', coil: 0, branches: [[Q(7)]] },
+    { id: 'r5', label: 'Caixa azul: pulso de 1 s no cilindro 1', coil: 1, tpUs: 1_000_000, branches: [[Q(0), I(2)]] },
+    { id: 'r6', label: 'Peça metálica: pulso de 1 s no cilindro 2', coil: 2, tpUs: 1_000_000, branches: [[Q(0), I(3)]] },
+    { id: 'r7', label: 'Conta as azuis (a parada zera)', coil: 3, ctu: { pv: 999, reset: I(1) }, branches: [[I(2)]] },
+    { id: 'r8', label: 'Conta as metálicas (a parada zera)', coil: 4, ctu: { pv: 999, reset: I(1) }, branches: [[I(3)]] },
+    { id: 'r9', label: 'Conta as pardas no fim da linha (a parada zera)', coil: 5, ctu: { pv: 999, reset: I(1) }, branches: [[I(4)]] },
+    { id: 'r10', label: 'Indicador de emergência', coil: 6, branches: [[I(5, true)]] },
+  ]),
+});
+
+TEMPLATES.push({
+  ...seqInfo, ready: true,
+  build: () => doc(seqInfo, [
+    comp('plc', 'plc', 'CLP1', [-2.4, 0, -1.6]),
+    comp('ihm', 'hmi', 'IHM1 Estação', [-1.3, 0, -1.55], { b1: 'Partida', b2: '—', b3: '—', b4: '—', l1: 'A avançando', l2: 'B avançando', l3: 'Ciclo concluído', l4: 'Emergência' }),
+    comp('em1', 'estop', 'EM1 Emergência', [-2.9, 0, 0.4]),
+    comp('mt1', 'table', 'MT1 Fixação', [0, 0, 0], { boxes: 1 }),
+    comp('ca', 'cylinder', 'CA Cilindro A (fixação)', [-0.45, 0, 0.75], { valve: 'mono', time: 0.6 }, Math.PI),
+    comp('cb', 'cylinder', 'CB Cilindro B (estampa)', [-1.18, 0, 0], { valve: 'mono', time: 0.5 }, Math.PI / 2),
+  ], [
+    wire('ihm', 'b1', 'plc', 'I0'), wire('ca', 'endRet', 'plc', 'I1'), wire('ca', 'endExt', 'plc', 'I2'),
+    wire('cb', 'endRet', 'plc', 'I3'), wire('cb', 'endExt', 'plc', 'I4'), wire('em1', 'out', 'plc', 'I5'),
+    wire('plc', 'Q0', 'ca', 'extend'), wire('plc', 'Q1', 'cb', 'extend'),
+    wire('plc', 'Q0', 'ihm', 'l1'), wire('plc', 'Q1', 'ihm', 'l2'), wire('plc', 'Q4', 'ihm', 'l3'), wire('plc', 'Q5', 'ihm', 'l4'),
+  ], [
+    { id: 'r1', label: 'A+ : partida com A e B recuados (passo 1)', coil: 0, mode: 'set', branches: [[I(0), I(1), I(3), Q(2, true), I(5)]] },
+    { id: 'r2', label: 'B+ : A chegou em a1 (passo 2)', coil: 1, mode: 'set', branches: [[I(2), Q(2, true)]] },
+    { id: 'r3', label: 'Memória: B estampou (b1)', coil: 2, mode: 'set', branches: [[I(4)]] },
+    { id: 'r4', label: 'B− : B chegou em b1 (passo 3)', coil: 1, mode: 'reset', branches: [[I(4)]] },
+    { id: 'r5', label: 'A− : B voltou para b0 (passo 4)', coil: 0, mode: 'reset', branches: [[Q(2), I(3)]] },
+    { id: 'r6', label: 'Fim do ciclo: A voltou para a0, apaga a memória', coil: 2, mode: 'reset', branches: [[I(1), Q(0, true)]] },
+    { id: 'r7', label: 'Emergência: recolhe A', coil: 0, mode: 'reset', branches: [[I(5, true)]] },
+    { id: 'r8', label: 'Emergência: recolhe B', coil: 1, mode: 'reset', branches: [[I(5, true)]] },
+    { id: 'r9', label: 'Emergência: apaga a memória', coil: 2, mode: 'reset', branches: [[I(5, true)]] },
+    { id: 'r10', label: 'Conta os ciclos (a emergência zera)', coil: 3, ctu: { pv: 999, reset: I(5, true) }, branches: [[Q(2)]] },
+    { id: 'r11', label: 'Ciclo concluído: pulso de 1,5 s quando A volta', coil: 4, tpUs: 1_500_000, branches: [[Q(2), I(1)]] },
+    { id: 'r12', label: 'Indicador de emergência', coil: 5, branches: [[I(5, true)]] },
+  ]),
+});
+
 export const blankProject = (): ProjectDoc => ({
   format: 'simind', version: 1, meta: { title: 'Projeto sem título' },
   components: [comp('plc', 'plc', 'CLP1', [-2, 0, -1.4])], wires: [], program: emptyProgram(),

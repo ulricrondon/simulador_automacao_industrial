@@ -10,6 +10,8 @@ const ICONS: Record<string, string[]> = {
   semaforo: ['traffic', 'pedlight', 'pushbutton'],
   paletizacao: ['robot', 'pallet', 'conveyor'],
   cobot: ['cobot', 'table', 'conveyor'],
+  separacao: ['colorsensor', 'cylinder', 'hmi'],
+  sequencia: ['cylinder', 'hmi', 'estop'],
 };
 
 export async function openFromDisk() {

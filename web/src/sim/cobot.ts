@@ -10,14 +10,14 @@ const G = 9.81;
 const MAX_SPEED = 1.0; // m/s at 100 %
 const GRIP_DWELL = 0.3;
 
-export interface LooseBox { id: number; pos: Vec3; prevPos: Vec3; yaw: number; vy: number; resting: boolean }
+export interface LooseBox { id: number; pos: Vec3; prevPos: Vec3; yaw: number; vy: number; resting: boolean; kind?: 'parda' | 'azul' | 'metal' }
 export interface CobotState {
   running: boolean;
   pc: number; // current step index
   t: number; // time spent in the current step
   from: Vec3; fromYaw: number; to: Vec3 | null; toYaw: number; dur: number;
   tool: Vec3; prevTool: Vec3; yaw: number; prevYaw: number;
-  carrying: { yaw: number } | null; // box yaw relative to the tool
+  carrying: { yaw: number; kind?: LooseBox['kind'] } | null; // box yaw relative to the tool
   out1: boolean;
   doneUntil: number;
   prevStart: boolean;
@@ -57,9 +57,9 @@ export interface CobotWorld {
   tick: number;
   dt: number;
   input(port: 'start' | 'in1'): boolean;
-  /** remove the box whose top centre is at p (world) and return its world yaw, or null */
-  takeBoxAt(p: Vec3): number | null;
-  dropBox(center: Vec3, yaw: number): void;
+  /** remove the box whose top centre is at p (world) and return its world yaw and kind, or null */
+  takeBoxAt(p: Vec3): { yaw: number; kind?: LooseBox['kind'] } | null;
+  dropBox(center: Vec3, yaw: number, kind?: LooseBox['kind']): void;
 }
 
 const smooth = (x: number) => x * x * (3 - 2 * x);
@@ -109,12 +109,12 @@ export function stepCobot(c: Comp, s: CobotState, w: CobotWorld) {
     if (st.op === 'grip' || st.op === 'release' || st.op === 'wait') {
       if (s.t === 0) {
         if (st.op === 'grip' && !s.carrying) {
-          const boxYaw = w.takeBoxAt(s.tool);
-          s.carrying = boxYaw === null ? null : { yaw: boxYaw - s.yaw };
+          const got = w.takeBoxAt(s.tool);
+          s.carrying = got === null ? null : { yaw: got.yaw - s.yaw, kind: got.kind };
           s.status = s.carrying ? 'Caixa presa na ventosa' : `Passo ${s.pc + 1}: não havia caixa sob a ventosa`;
         }
         if (st.op === 'release' && s.carrying) {
-          w.dropBox([s.tool[0], s.tool[1] - BOX_H / 2, s.tool[2]], s.yaw + s.carrying.yaw);
+          w.dropBox([s.tool[0], s.tool[1] - BOX_H / 2, s.tool[2]], s.yaw + s.carrying.yaw, s.carrying.kind);
           s.carrying = null;
           s.status = 'Caixa solta';
         }

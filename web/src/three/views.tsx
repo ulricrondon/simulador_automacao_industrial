@@ -1,12 +1,12 @@
-import { useMemo, useRef } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
-import { RoundedBox } from '@react-three/drei';
+import { Html, RoundedBox } from '@react-three/drei';
 import * as THREE from 'three';
 import { getState, actions } from '../store';
 import { HIGH } from '../engine/logic';
 import { BOX, LIMIT_TRIP } from '../sim/engine';
 import { Comp } from '../model/types';
-import { M, LAMP, lensMaterial } from './materials';
+import { M, LAMP, lensMaterial, boxMat } from './materials';
 import { RobotView, PalletView, FenceView, CobotView, TableView } from './robotViews';
 
 const sim = () => getState().runner?.sim ?? null;
@@ -192,6 +192,7 @@ export function ConveyorView({ c }: { c: Comp }) {
     const prev = new Map((st?.prevItems ?? []).map((i) => [i.id, i.s]));
     g.children.forEach((m, i) => {
       const it = st?.items[i];
+      if (it) { const body = (m as THREE.Group).children[0] as THREE.Mesh; const mat = boxMat(it.kind); if (body.material !== mat) body.material = mat; }
       if (!it) { m.visible = false; return; }
       m.visible = true;
       const sPos = lerp(prev.get(it.id) ?? it.s, it.s, a);
@@ -686,7 +687,128 @@ export function PotView({ c }: { c: Comp }) {
   );
 }
 
+/** Double-acting pneumatic cylinder on a stand at belt height, rod along local +Z, 5/2 valve on top. */
+export function CylinderView({ c }: { c: Comp }) {
+  const rod = useRef<THREE.Mesh>(null);
+  const plate = useRef<THREE.Mesh>(null);
+  const y1 = useMemo(() => new THREE.MeshStandardMaterial({ color: '#333', emissive: '#f59e0b', emissiveIntensity: 0 }), []);
+  const y2 = useMemo(() => new THREE.MeshStandardMaterial({ color: '#333', emissive: '#f59e0b', emissiveIntensity: 0 }), []);
+  const ledR = useMemo(() => new THREE.MeshStandardMaterial({ color: '#331', emissive: '#22c55e', emissiveIntensity: 0 }), []);
+  const ledE = useMemo(() => new THREE.MeshStandardMaterial({ color: '#331', emissive: '#22c55e', emissiveIntensity: 0 }), []);
+  const STROKE = 0.42, H = 0.84, BODY = 0.34;
+  useFrame(() => {
+    const s = sim();
+    const k = s?.cylinders.get(c.id);
+    const p = k ? lerp(k.prevPos, k.pos, alpha()) : 0;
+    const len = 0.04 + p * STROKE;
+    if (rod.current) { rod.current.scale.y = len; rod.current.position.z = BODY / 2 + len / 2; }
+    if (plate.current) plate.current.position.z = BODY / 2 + len + 0.01;
+    y1.emissiveIntensity = s?.isOn(c.id, 'extend') ? 2.5 : 0;
+    y2.emissiveIntensity = s?.isOn(c.id, 'retract') ? 2.5 : 0;
+    ledR.emissiveIntensity = s?.values.get(`${c.id}.endRet`) === HIGH ? 3 : 0;
+    ledE.emissiveIntensity = s?.values.get(`${c.id}.endExt`) === HIGH ? 3 : 0;
+  });
+  return (
+    <group>
+      <mesh position={[0, 0.02, 0]} material={M.steel} receiveShadow><boxGeometry args={[0.2, 0.04, 0.4]} /></mesh>
+      <mesh position={[0, (H - 0.05) / 2, -0.05]} material={M.alu} castShadow><boxGeometry args={[0.05, H - 0.05, 0.05]} /></mesh>
+      <group position={[0, H, 0]}>
+        <mesh rotation={[Math.PI / 2, 0, 0]} material={M.alu} castShadow><cylinderGeometry args={[0.04, 0.04, BODY, 24]} /></mesh>
+        {[-1, 1].map((sd) => <mesh key={sd} position={[0, 0, sd * BODY / 2]} material={M.aluDark}><boxGeometry args={[0.09, 0.09, 0.03]} /></mesh>)}
+        <mesh ref={rod} rotation={[Math.PI / 2, 0, 0]} material={M.pipe}><cylinderGeometry args={[0.012, 0.012, 1, 12]} /></mesh>
+        <mesh ref={plate} material={M.yellowBox} castShadow><boxGeometry args={[0.16, 0.12, 0.02]} /></mesh>
+        {/* 5/2 valve with the two solenoids */}
+        <mesh position={[0, 0.085, 0]} material={M.black}><boxGeometry args={[0.05, 0.03, 0.16]} /></mesh>
+        <mesh position={[0, 0.085, -0.1]} material={y1}><boxGeometry args={[0.04, 0.035, 0.04]} /></mesh>
+        <mesh position={[0, 0.085, 0.1]} material={y2}><boxGeometry args={[0.04, 0.035, 0.04]} /></mesh>
+        {/* reed switches at both ends */}
+        <mesh position={[0.045, 0.02, -BODY / 2 + 0.04]} material={ledR}><boxGeometry args={[0.012, 0.012, 0.03]} /></mesh>
+        <mesh position={[0.045, 0.02, BODY / 2 - 0.04]} material={ledE}><boxGeometry args={[0.012, 0.012, 0.03]} /></mesh>
+      </group>
+    </group>
+  );
+}
+
+export function SmartSensorView({ c }: { c: Comp }) {
+  const led = useMemo(() => new THREE.MeshStandardMaterial({ color: '#331', emissive: c.type === 'inductive' ? '#f59e0b' : '#22c55e', emissiveIntensity: 0 }), [c.type]);
+  useFrame(() => { led.emissiveIntensity = on(c.id, 'out') ? 3 : 0; });
+  const colorDot = c.type === 'colorsensor' ? (c.props.color === 'azul' ? '#2c6fd1' : '#b98c5a') : null;
+  return (
+    <group>
+      <Post h={0.72} r={0.016} />
+      {c.type === 'inductive' ? (
+        <group position={[0, 0.8, 0.03]}>
+          <mesh rotation={[Math.PI / 2, 0, 0]} material={M.brass}><cylinderGeometry args={[0.02, 0.02, 0.1, 18]} /></mesh>
+          <mesh position={[0, 0, 0.052]} rotation={[Math.PI / 2, 0, 0]} material={M.black}><cylinderGeometry args={[0.018, 0.018, 0.006, 18]} /></mesh>
+          <mesh position={[0, 0.022, -0.03]} material={led}><boxGeometry args={[0.012, 0.006, 0.012]} /></mesh>
+        </group>
+      ) : (
+        <group position={[0, 0.8, 0]}>
+          <RoundedBox args={[0.06, 0.08, 0.06]} radius={0.008} material={M.cabinet} castShadow />
+          <mesh position={[0, 0, 0.032]} rotation={[Math.PI / 2, 0, 0]} material={M.black}><cylinderGeometry args={[0.016, 0.016, 0.006, 16]} /></mesh>
+          {colorDot && <mesh position={[0, -0.025, 0.031]}><circleGeometry args={[0.008, 12]} /><meshBasicMaterial color={colorDot} /></mesh>}
+          <mesh position={[0, 0.045, 0]} material={led}><boxGeometry args={[0.02, 0.008, 0.02]} /></mesh>
+        </group>
+      )}
+    </group>
+  );
+}
+
+export function EstopView({ c }: { c: Comp }) {
+  const cap = useRef<THREE.Mesh>(null);
+  const red = useMemo(() => new THREE.MeshStandardMaterial({ color: '#d61f1f', roughness: 0.35 }), []);
+  useFrame(() => { if (cap.current) cap.current.position.z = sim()?.operator.get(c.id) ? 0.085 : 0.1; });
+  const interact = { onPointerDown: () => { const s = sim(); if (s) { s.toggleOperator(c.id); actions.touch(); } } };
+  return (
+    <group {...interact}>
+      <Post h={0.72} />
+      <RoundedBox args={[0.16, 0.16, 0.12]} radius={0.01} position={[0, 0.8, 0]} material={M.yellowBox} castShadow />
+      <mesh position={[0, 0.8, 0.066]} rotation={[Math.PI / 2, 0, 0]} material={M.yellowBox}><cylinderGeometry args={[0.06, 0.06, 0.01, 32]} /></mesh>
+      <mesh ref={cap} position={[0, 0.8, 0.1]} rotation={[-Math.PI / 2, 0, 0]} material={red} castShadow>
+        <sphereGeometry args={[0.055, 28, 14, 0, Math.PI * 2, 0, Math.PI / 2]} />
+      </mesh>
+    </group>
+  );
+}
+
+/** Operator panel: a real HTML screen mapped onto the 3D panel, clickable during the simulation. */
+export function HmiView({ c }: { c: Comp }) {
+  const [, setT] = useState(0);
+  const frames = useRef(0);
+  useFrame(() => { if (sim() && ++frames.current % 6 === 0) setT((x) => (x + 1) % 1000); });
+  const s = sim();
+  const press = (n: number, v: boolean) => { if (s) s.setOperator(`${c.id}:b${n}`, v); };
+  return (
+    <group>
+      <mesh position={[0, 0.45, -0.05]} material={M.steel} castShadow><boxGeometry args={[0.06, 0.9, 0.06]} /></mesh>
+      <mesh position={[0, 0.015, -0.05]} material={M.steel}><boxGeometry args={[0.35, 0.03, 0.3]} /></mesh>
+      <group position={[0, 1.02, 0]} rotation={[-0.35, 0, 0]}>
+        <RoundedBox args={[0.46, 0.32, 0.05]} radius={0.015} material={M.black} castShadow />
+        <Html transform position={[0, 0, 0.027]} distanceFactor={0.36} zIndexRange={[4, 0]}>
+          <div className={`hmi-screen ${s ? 'live' : ''}`} onPointerDown={(e) => e.stopPropagation()}>
+            <div className="hmi-title">{c.name}</div>
+            <div className="hmi-lamps">
+              {[1, 2, 3, 4].map((n) => (
+                <span key={n} className={`hmi-lamp ${s?.isOn(c.id, `l${n}`) ? 'on' : ''}`}><i />{String(c.props[`l${n}`] ?? '')}</span>
+              ))}
+            </div>
+            <div className="hmi-buttons">
+              {[1, 2, 3, 4].map((n) => (
+                <button key={n} className={s?.values.get(`${c.id}.b${n}`) === HIGH ? 'down' : ''} disabled={!s}
+                  onPointerDown={() => press(n, true)} onPointerUp={() => press(n, false)} onPointerLeave={() => press(n, false)}>
+                  {String(c.props[`b${n}`] ?? '')}
+                </button>
+              ))}
+            </div>
+          </div>
+        </Html>
+      </group>
+    </group>
+  );
+}
+
 export const VIEWS: Record<string, (p: { c: Comp }) => JSX.Element> = {
+  cylinder: CylinderView, colorsensor: SmartSensorView, inductive: SmartSensorView, estop: EstopView, hmi: HmiView,
   robot: RobotView, pallet: PalletView, fence: FenceView, cobot: CobotView, table: TableView,
   motor: MotorView, vfd: VfdView, pot: PotView,
   flowmeter: FlowmeterView, ctrlvalve: CtrlValveView,

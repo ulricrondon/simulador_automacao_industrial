@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { Simulation } from './sim/engine';
 import { Pacer } from './engine/pacer';
 import { DEF, portDef } from './model/catalog';
-import { CobotProgram, Comp, ProjectDoc, PropValue, Vec3, Wire } from './model/types';
+import { CobotProgram, Comp, PortRef, ProjectDoc, PropValue, Vec3, Wire } from './model/types';
 import { COBOT_ARM } from './sim/robot';
 import { TEMPLATES, blankProject } from './model/projects';
 import { parse, serialize } from './model/file';
@@ -36,7 +36,23 @@ interface State {
   /** jog pose of each cobot while teaching (robot base frame, editor only) */
   teach: Record<string, TeachPose>;
   fitToken: number; // bump to re-frame the camera on the project
+  /** wiring on the workbench: active mode and the first port clicked */
+  wiring: { active: boolean; from: PortRef | null };
+  /** components highlighted from the Ladder editor (hover on a contact or coil) */
+  highlight: string[];
+  /** component under the mouse in the 3D view (highlights its contacts in the Ladder) */
+  hoverComp: string | null;
+  view: ViewKind;
+  prefs: Prefs;
+  tour: number | null; // current step of the guided tour, null when closed
 }
+export type ViewKind = 'fit' | 'frente' | 'topo' | 'iso' | 'foco';
+export interface Prefs { env: 'bancada' | 'fabrica'; zoom: number }
+const PREFS = 'simind:prefs';
+function loadPrefs(): Prefs {
+  try { const p = JSON.parse(localStorage.getItem(PREFS) ?? '{}'); return { env: p.env === 'fabrica' ? 'fabrica' : 'bancada', zoom: [1, 1.15, 1.3].includes(p.zoom) ? p.zoom : 1 }; } catch { return { env: 'bancada', zoom: 1 }; }
+}
+function firstVisit() { try { return !localStorage.getItem('simind:tour-done'); } catch { return false; } }
 
 const AUTOSAVE = 'simind:autosave';
 function initialDoc(): ProjectDoc {
@@ -49,7 +65,7 @@ function initialDoc(): ProjectDoc {
 
 let state: State = {
   doc: initialDoc(), selected: null, runner: null, tab: 'project', gallery: false, labels: true,
-  error: null, past: [], future: [], savedAt: '', signalsOpen: true, fitToken: 0, teach: {},
+  error: null, past: [], future: [], savedAt: '', signalsOpen: true, fitToken: 0, teach: {}, wiring: { active: false, from: null }, highlight: [], hoverComp: null, view: 'fit', prefs: loadPrefs(), tour: firstVisit() ? 0 : null,
 };
 let version = 0;
 const listeners = new Set<() => void>();
@@ -166,7 +182,7 @@ export const actions = {
       const speed = state.doc.meta.speed ?? 1;
       const runner = new Runner(new Simulation(state.doc, { historySeconds: 20 * speed }));
       runner.speed = speed;
-      set({ runner, error: null });
+      set({ runner, error: null, wiring: { active: false, from: null } });
     } catch (e) {
       set({ error: `Não foi possível simular: ${(e as Error).message}. Revise o programa Ladder.` });
     }
@@ -175,7 +191,27 @@ export const actions = {
   restart() { actions.stop(); actions.start(); },
   touch() { set({}); },
   toggleSignals() { set({ signalsOpen: !state.signalsOpen }); },
-  fitView() { set({ fitToken: state.fitToken + 1 }); },
+  fitView() { set({ fitToken: state.fitToken + 1, view: 'fit' }); },
+  setView(view: ViewKind) {
+    if (view === 'foco' && !state.selected) { set({ error: 'Selecione um componente para focar a câmera nele.' }); return; }
+    set({ view, fitToken: state.fitToken + 1 });
+  },
+  setPrefs(p: Partial<Prefs>) {
+    const prefs = { ...state.prefs, ...p };
+    try { localStorage.setItem(PREFS, JSON.stringify(prefs)); } catch { /* per-viewer convenience only */ }
+    set({ prefs });
+  },
+  tourTo(step: number | null) {
+    if (step === null) { try { localStorage.setItem('simind:tour-done', '1'); } catch { /* ignore */ } }
+    set({ tour: step });
+  },
+  nudge(id: string, dx: number, dz: number) {
+    commit((d) => { const c = d.components.find((x) => x.id === id); if (c) c.pos = [Math.round((c.pos[0] + dx) * 100) / 100, 0, Math.round((c.pos[2] + dz) * 100) / 100]; });
+  },
+  toggleWiring() { if (!state.runner) set({ wiring: { active: !state.wiring.active, from: null } }); },
+  setWiringFrom(from: PortRef | null) { set({ wiring: { ...state.wiring, from } }); },
+  setHighlight(ids: string[]) { if (ids.join() !== state.highlight.join()) set({ highlight: ids }); },
+  setHoverComp(id: string | null) { if (id !== state.hoverComp) set({ hoverComp: id }); },
   setTeach(id: string, pose: TeachPose) { set({ teach: { ...state.teach, [id]: pose } }); },
   setCobotProgram(id: string, mutate: (p: CobotProgram) => void) {
     commit((d) => { const c = d.components.find((x) => x.id === id); if (c) { c.program ??= defaultCobotProgram(); mutate(c.program); } });

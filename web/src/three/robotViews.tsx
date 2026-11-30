@@ -6,7 +6,7 @@ import { Comp } from '../model/types';
 import { ARM, BOX_H, COBOT_ARM, COBOT_PEDESTAL, PALLET_H, PER_LAYER, slotLocal, solveArm } from '../sim/robot';
 import { TABLE_H, TABLE_SIZE, pointReachable, pointToWorld } from '../sim/cobot';
 import { Html, Line } from '@react-three/drei';
-import { M } from './materials';
+import { M, boxMat } from './materials';
 
 const sim = () => getState().runner?.sim ?? null;
 const alpha = () => getState().runner?.alpha ?? 1;
@@ -230,7 +230,10 @@ export function CobotView({ c }: { c: Comp }) {
       flange.current.scale.y = Math.max(0.01, k.wrist[1] - (p.ly + COBOT_ARM.grip));
     }
     if (tool.current) { tool.current.position.set(p.lx, p.ly, p.lz); tool.current.rotation.y = p.yaw; }
-    if (box.current) { box.current.visible = !!p.carrying; if (p.carrying) box.current.rotation.y = p.carrying.yaw; }
+    if (box.current) {
+      box.current.visible = !!p.carrying;
+      if (p.carrying) { box.current.rotation.y = p.carrying.yaw; (box.current.children[0] as THREE.Mesh).material = boxMat((p.carrying as { kind?: string }).kind); }
+    }
   });
   return (
     <group>
@@ -328,6 +331,7 @@ export function LooseBoxes() {
       m.visible = true;
       m.position.set(lerp(b.prevPos[0], b.pos[0], a), lerp(b.prevPos[1], b.pos[1], a), lerp(b.prevPos[2], b.pos[2], a));
       m.rotation.y = b.yaw;
+      const body = (m as THREE.Group).children[0] as THREE.Mesh; const mat = boxMat(b.kind); if (body.material !== mat) body.material = mat;
     });
   });
   return (

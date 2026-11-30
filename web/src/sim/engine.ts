@@ -14,7 +14,11 @@ export type Value = DS | number;
 export const BOX = 0.3; // box length along the belt, m
 const key = (c: string, p: string) => `${c}.${p}`;
 
-export interface Item { id: number; s: number; born: number }
+export type BoxKind = 'parda' | 'azul' | 'metal';
+export interface Item { id: number; s: number; born: number; kind?: BoxKind }
+/** Deterministic mix produced by a feeder set to "mista". */
+export const MIX: BoxKind[] = ['parda', 'azul', 'parda', 'metal', 'azul', 'parda', 'metal'];
+export interface CylinderState { pos: number; prevPos: number; valve: boolean; ejected: number }
 export interface ConveyorState { items: Item[]; travel: number; running: boolean; delivered: number; prevItems: Item[]; prevTravel: number }
 export interface TankState {
   level: number; prevLevel: number; inflow: number; outflow: number; overflow: number;
@@ -70,6 +74,8 @@ export class Simulation {
   drives = new Map<string, DriveState>();
   motors = new Map<string, MotorState>();
   pots = new Map<string, number>();
+  cylinders = new Map<string, CylinderState>();
+  private feederCount = new Map<string, number>();
   robots = new Map<string, RobotState>();
   pallets = new Map<string, PalletState>();
   cobots = new Map<string, CobotState>();
@@ -88,6 +94,9 @@ export class Simulation {
   private nextItem = 0;
   private measured = new Map<string, number>();
   robotPallet = new Map<string, string>();
+  /** PLC inputs forced by the user for debugging (overrides the wired value) */
+  forced = new Map<number, DS>();
+  force(input: number, value: DS | null) { if (value === null) this.forced.delete(input); else this.forced.set(input, value); }
   private wireOf = new Map<string, string>(); // port key -> port key at the other end
 
   constructor(doc: ProjectDoc, opts: { dtMs?: number; historySeconds?: number } = {}) {
@@ -118,6 +127,7 @@ export class Simulation {
       if (c.type === 'motor') this.motors.set(c.id, { rpm: 0, prevRpm: 0, slip: SLIP_NO_LOAD });
       if (c.type === 'pot') this.pots.set(c.id, num(c, 'initial'));
       if (c.type === 'cobot') this.cobots.set(c.id, newCobotState(c));
+      if (c.type === 'cylinder') this.cylinders.set(c.id, { pos: 0, prevPos: 0, valve: false, ejected: 0 });
       if (c.type === 'table') this.fillTable(c);
       if (c.type === 'pallet') this.pallets.set(c.id, { count: 0, cap: num(c, 'layers') * PER_LAYER });
       if (c.type === 'robot') {
@@ -143,7 +153,7 @@ export class Simulation {
     const convs = this.doc.components.filter((c) => c.type === 'conveyor');
     const tanks = this.doc.components.filter((c) => c.type === 'tank');
     for (const c of this.sorted()) {
-      if (c.type === 'photo' || c.type === 'feeder') {
+      if (c.type === 'photo' || c.type === 'feeder' || c.type === 'colorsensor' || c.type === 'inductive' || c.type === 'cylinder') {
         let best: { target: string; s: number; d: number } | null = null;
         for (const cv of convs) {
           const L = num(cv, 'length');
@@ -152,7 +162,7 @@ export class Simulation {
           if (!best || Math.abs(lz) < best.d) best = { target: cv.id, s: lx + L / 2, d: Math.abs(lz) };
         }
         if (best) this.bind.set(c.id, { target: best.target, s: best.s });
-        else this.issues.push({ comp: c.id, text: `${c.name} não está junto de nenhuma esteira.` });
+        else if (c.type !== 'cylinder') this.issues.push({ comp: c.id, text: `${c.name} não está junto de nenhuma esteira.` });
       }
       if (['pump', 'valve', 'level', 'transmitter', 'heater', 'fan', 'pt100'].includes(c.type)) {
         let best: { target: string; d: number } | null = null;
@@ -202,7 +212,7 @@ export class Simulation {
   }
 
   private initOperator() {
-    for (const c of this.doc.components) if (c.type === 'pushbutton' || c.type === 'selector') this.operator.set(c.id, false);
+    for (const c of this.doc.components) if (c.type === 'pushbutton' || c.type === 'selector' || c.type === 'estop') this.operator.set(c.id, false);
     this.publishOperator();
   }
 
@@ -230,6 +240,15 @@ export class Simulation {
         const nf = c.props.contact === 'NF';
         this.values.set(key(c.id, 'out'), pressed !== nf ? HIGH : LOW);
       } else if (c.type === 'selector') this.values.set(key(c.id, 'out'), this.operator.get(c.id) ? HIGH : LOW);
+      // emergency stop: latching mushroom with NC contact (signal present while NOT pressed)
+      else if (c.type === 'estop') this.values.set(key(c.id, 'out'), this.operator.get(c.id) ? LOW : HIGH);
+      else if (c.type === 'hmi') {
+        for (const n of [1, 2, 3, 4]) {
+          const k = `${c.id}:b${n}`;
+          const pressed = !!this.operator.get(k) || this.tick < (this.holdUntil.get(k) ?? -1);
+          this.values.set(key(c.id, `b${n}`), pressed ? HIGH : LOW);
+        }
+      }
       else if (c.type === 'pot') this.values.set(key(c.id, 'out'), this.pots.get(c.id) ?? 0);
     }
   }
@@ -246,10 +265,15 @@ export class Simulation {
   private publishSensors() {
     for (const c of this.sorted()) {
       const b = this.bind.get(c.id);
-      if (c.type === 'photo') {
+      if (c.type === 'photo' || c.type === 'colorsensor' || c.type === 'inductive') {
         const cv = b && this.conveyors.get(b.target);
-        const hit = !!cv && cv.items.some((it) => Math.abs(it.s - b!.s!) < BOX / 2 + 0.01);
+        const wanted = (k?: BoxKind) => c.type === 'photo' || (c.type === 'inductive' ? k === 'metal' : (k ?? 'parda') === String(c.props.color));
+        const hit = !!cv && cv.items.some((it) => Math.abs(it.s - b!.s!) < BOX / 2 + 0.01 && wanted(it.kind));
         this.values.set(key(c.id, 'out'), hit ? HIGH : LOW);
+      } else if (c.type === 'cylinder') {
+        const k = this.cylinders.get(c.id)!;
+        this.values.set(key(c.id, 'endRet'), k.pos <= 0.02 ? HIGH : LOW);
+        this.values.set(key(c.id, 'endExt'), k.pos >= 0.98 ? HIGH : LOW);
       } else if (c.type === 'elevator') {
         const e = this.elevators.get(c.id)!;
         const H = num(c, 'height');
@@ -304,7 +328,7 @@ export class Simulation {
     // 2. PLC scan
     if (this.plc) {
       const p = this.plc;
-      const I: DS[] = Array.from({ length: PLC_IO }, (_, i) => this.read(p.id, `I${i}`) as DS);
+      const I: DS[] = Array.from({ length: PLC_IO }, (_, i) => this.forced.get(i) ?? this.read(p.id, `I${i}`) as DS);
       p.AI = [0, 1].map((i) => this.read(p.id, `AI${i}`) as number);
       const rungs: RungTrace[] = [];
       p.Q = scanLadder(this.doc.program, I, p.Q, p.timers, p.counters, Math.round(dt * 1e6), rungs, p.AI);
@@ -335,9 +359,35 @@ export class Simulation {
           const clock = (this.feederClock.get(c.id) ?? num(c, 'interval')) + dt;
           const free = cv.items.every((it) => Math.abs(it.s - b!.s!) > BOX + 0.08);
           if (clock >= num(c, 'interval') && free) {
-            cv.items.push({ id: this.nextItem++, s: b!.s!, born: this.tick });
+            const n = this.feederCount.get(c.id) ?? 0;
+            this.feederCount.set(c.id, n + 1);
+            cv.items.push({ id: this.nextItem++, s: b!.s!, born: this.tick, kind: c.props.mix === 'mista' ? MIX[n % MIX.length] : 'parda' });
             this.feederClock.set(c.id, 0);
           } else this.feederClock.set(c.id, clock);
+        }
+      } else if (c.type === 'cylinder') {
+        // double-acting cylinder with a 5/2 valve: monostable (spring return) or bistable (memory)
+        const k = this.cylinders.get(c.id)!;
+        const y1 = this.isOn(c.id, 'extend'), y2 = this.isOn(c.id, 'retract');
+        if (c.props.valve === 'bi') { if (y1 && !y2) k.valve = true; else if (y2 && !y1) k.valve = false; }
+        else k.valve = y1;
+        k.prevPos = k.pos;
+        const rate = dt / Math.max(0.05, num(c, 'time'));
+        k.pos = Math.min(1, Math.max(0, k.pos + (k.valve ? rate : -rate)));
+        // pusher: an extended rod sweeps the box in front of it off the belt
+        const b = this.bind.get(c.id);
+        const cvComp = b && this.comp(b.target);
+        const cv = b && this.conveyors.get(b.target);
+        if (cv && cvComp && k.pos > 0.6) {
+          const hitBox = cv.items.find((it) => Math.abs(it.s - b!.s!) < BOX / 2 + 0.04);
+          if (hitBox) {
+            const L = num(cvComp, 'length');
+            const side = -Math.sign(toLocal(cvComp, c.pos[0], c.pos[2]).lz || -1);
+            cv.items = cv.items.filter((it) => it !== hitBox);
+            const p = toWorld(cvComp, hitBox.s - L / 2, BELT_TOP + BOX_H / 2 + 0.03, side * 0.5);
+            this.looseBoxes.push({ id: this.nextLoose++, pos: p, prevPos: [...p], yaw: cvComp.rot, vy: 0, resting: false, kind: hitBox.kind });
+            k.ejected++;
+          }
         }
       } else if (c.type === 'elevator') {
         const e = this.elevators.get(c.id)!;
@@ -388,7 +438,7 @@ export class Simulation {
         tick: this.tick, dt,
         input: (p) => this.isOn(c.id, p),
         takeBoxAt: (p) => this.takeBoxAt(p),
-        dropBox: (center, yaw) => { this.looseBoxes.push({ id: this.nextLoose++, pos: [...center], prevPos: [...center], yaw, vy: 0, resting: false }); },
+        dropBox: (center, yaw, kind) => { this.looseBoxes.push({ id: this.nextLoose++, pos: [...center], prevPos: [...center], yaw, vy: 0, resting: false, kind }); },
       });
     }
     fallBoxes(this.looseBoxes, dt, (b) => this.supportUnder(b), (b, cvId) => this.boxOntoConveyor(b, cvId));
@@ -479,22 +529,22 @@ export class Simulation {
   private boxOntoConveyor(b: LooseBox, cvId: string) {
     const c = this.comp(cvId)!, cv = this.conveyors.get(cvId)!;
     const { lx } = toLocal(c, b.pos[0], b.pos[2]);
-    cv.items.push({ id: this.nextItem++, s: lx + num(c, 'length') / 2, born: this.tick - 100 });
+    cv.items.push({ id: this.nextItem++, s: lx + num(c, 'length') / 2, born: this.tick - 100, kind: b.kind });
     this.looseBoxes = this.looseBoxes.filter((x) => x !== b);
   }
 
   /** Box whose top centre is under the suction cup (belt items and loose boxes). */
-  private takeBoxAt(p: Vec3): number | null {
+  private takeBoxAt(p: Vec3): { yaw: number; kind?: BoxKind } | null {
     const near = (top: Vec3) => Math.hypot(top[0] - p[0], top[2] - p[2]) < 0.09 && Math.abs(top[1] - p[1]) < 0.06;
     let best: LooseBox | null = null;
     for (const b of this.looseBoxes) if (near([b.pos[0], b.pos[1] + BOX_H / 2, b.pos[2]]) && (!best || b.pos[1] > best.pos[1])) best = b;
-    if (best) { this.looseBoxes = this.looseBoxes.filter((x) => x !== best); return best.yaw; }
+    if (best) { const got = best; this.looseBoxes = this.looseBoxes.filter((x) => x !== got); return { yaw: got.yaw, kind: got.kind }; }
     for (const c of this.sorted()) {
       if (c.type !== 'conveyor') continue;
       const cv = this.conveyors.get(c.id)!;
       const L = num(c, 'length');
       const it = cv.items.find((i) => near(toWorld(c, i.s - L / 2, BELT_TOP + BOX_H, 0)));
-      if (it) { cv.items = cv.items.filter((i) => i !== it); return c.rot; }
+      if (it) { cv.items = cv.items.filter((i) => i !== it); return { yaw: c.rot, kind: it.kind }; }
     }
     return null;
   }

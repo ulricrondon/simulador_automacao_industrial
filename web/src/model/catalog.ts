@@ -6,7 +6,7 @@ export interface PortDef { id: string; label: string; dir: PortDir; kind: Signal
 export interface PropDef {
   key: string;
   label: string;
-  type: 'number' | 'select' | 'boolean';
+  type: 'number' | 'select' | 'boolean' | 'text';
   min?: number; max?: number; step?: number; unit?: string;
   options?: { value: string; label: string }[];
   help?: string;
@@ -101,14 +101,65 @@ export const CATALOG: CompDef[] = [
     type: 'feeder', name: 'Alimentador de caixas', prefix: 'AL', category: 'Movimento',
     description: 'Coloque sobre uma esteira. Solta uma caixa a cada intervalo enquanto a esteira anda.',
     ports: [],
-    props: [{ key: 'interval', label: 'Intervalo entre caixas', type: 'number', min: 1, max: 20, step: 0.5, unit: 's' }],
-    defaults: { interval: 4 }, footprint: [0.5, 0.6],
+    props: [
+      { key: 'interval', label: 'Intervalo entre caixas', type: 'number', min: 1, max: 20, step: 0.5, unit: 's' },
+      { key: 'mix', label: 'Caixas', type: 'select', options: [{ value: 'parda', label: 'Só caixas pardas' }, { value: 'mista', label: 'Mistura: pardas, azuis e metálicas' }], help: 'A mistura segue sempre a mesma sequência, para o teste ser repetível.' },
+    ],
+    defaults: { interval: 4, mix: 'parda' }, footprint: [0.5, 0.6],
   },
   {
     type: 'photo', name: 'Sensor fotoelétrico', prefix: 'SF', category: 'Sensores',
     description: 'Coloque ao lado de uma esteira. Envia sinal enquanto uma caixa interrompe o feixe.',
     ports: [{ id: 'out', label: 'Saída do sensor', dir: 'out', kind: 'digital' }],
     props: [], defaults: {}, footprint: [0.2, 0.2],
+  },
+  {
+    type: 'colorsensor', name: 'Sensor de cor', prefix: 'SC', category: 'Sensores',
+    description: 'Coloque ao lado de uma esteira. Envia sinal só quando passa uma caixa da cor escolhida.',
+    ports: [{ id: 'out', label: 'Saída do sensor', dir: 'out', kind: 'digital' }],
+    props: [{ key: 'color', label: 'Cor detectada', type: 'select', options: [{ value: 'azul', label: 'Azul' }, { value: 'parda', label: 'Parda (papelão)' }] }],
+    defaults: { color: 'azul' }, footprint: [0.2, 0.2],
+  },
+  {
+    type: 'inductive', name: 'Sensor indutivo', prefix: 'SI', category: 'Sensores',
+    description: 'Coloque ao lado de uma esteira. Detecta apenas peças metálicas; ignora papelão e plástico.',
+    ports: [{ id: 'out', label: 'Saída do sensor', dir: 'out', kind: 'digital' }],
+    props: [], defaults: {}, footprint: [0.2, 0.2],
+  },
+  {
+    type: 'cylinder', name: 'Cilindro pneumático', prefix: 'CL', category: 'Movimento',
+    description: 'Cilindro de dupla ação com válvula 5/2 e sensores de fim de curso. Ao lado de uma esteira, a haste empurra para fora a caixa que estiver na frente.',
+    ports: [
+      { id: 'extend', label: 'Solenoide Y1 (avançar)', dir: 'in', kind: 'digital' },
+      { id: 'retract', label: 'Solenoide Y2 (recuar)', dir: 'in', kind: 'digital' },
+      { id: 'endRet', label: 'Sensor recuado', dir: 'out', kind: 'digital' },
+      { id: 'endExt', label: 'Sensor avançado', dir: 'out', kind: 'digital' },
+    ],
+    props: [
+      { key: 'valve', label: 'Válvula 5/2', type: 'select', options: [{ value: 'mono', label: 'Simples solenoide com mola' }, { value: 'bi', label: 'Duplo solenoide (memória)' }], help: 'Com mola, o cilindro avança só enquanto Y1 está ligado. Com duplo solenoide, um pulso em Y1 avança e um pulso em Y2 recua.' },
+      { key: 'time', label: 'Tempo de curso', type: 'number', min: 0.1, max: 5, step: 0.1, unit: 's' },
+    ],
+    defaults: { valve: 'mono', time: 0.4 }, footprint: [0.5, 0.25],
+  },
+  {
+    type: 'estop', name: 'Botão de emergência', prefix: 'EM', category: 'Controle', interaction: 'toggle',
+    description: 'Cogumelo vermelho com trava. Contato NF: o sinal está presente enquanto o botão NÃO está acionado, assim um fio rompido também para a máquina. Clique de novo para destravar.',
+    ports: [{ id: 'out', label: 'Contato NF', dir: 'out', kind: 'digital' }],
+    props: [], defaults: {}, footprint: [0.22, 0.22],
+  },
+  {
+    type: 'hmi', name: 'IHM (painel de operação)', prefix: 'IHM', category: 'Controle', interaction: 'momentary',
+    description: 'Tela de operação com 4 botões e 4 indicadores, que você nomeia nas propriedades. Na simulação, clique nos botões da tela.',
+    ports: [
+      ...[1, 2, 3, 4].map((n): PortDef => ({ id: `b${n}`, label: `Botão ${n}`, dir: 'out', kind: 'digital' })),
+      ...[1, 2, 3, 4].map((n): PortDef => ({ id: `l${n}`, label: `Indicador ${n}`, dir: 'in', kind: 'digital' })),
+    ],
+    props: [
+      ...[1, 2, 3, 4].map((n): PropDef => ({ key: `b${n}`, label: `Texto do botão ${n}`, type: 'text' })),
+      ...[1, 2, 3, 4].map((n): PropDef => ({ key: `l${n}`, label: `Texto do indicador ${n}`, type: 'text' })),
+    ],
+    defaults: { b1: 'Partida', b2: 'Parada', b3: 'Botão 3', b4: 'Botão 4', l1: 'Em operação', l2: 'Indicador 2', l3: 'Indicador 3', l4: 'Indicador 4' },
+    footprint: [0.5, 0.35],
   },
   {
     type: 'tank', name: 'Reservatório', prefix: 'R', category: 'Fluidos',

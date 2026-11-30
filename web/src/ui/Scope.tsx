@@ -9,13 +9,20 @@ export interface Channel<T> {
   get: (sample: T) => number;
   /** analog only: readout of the latest sample */
   text?: (sample: T) => string;
+  /** analog only: value in engineering units with unit, used by the measurement cursors */
+  value?: (sample: T) => string;
 }
 
 /** Logic analyser + trend recorder drawn straight from a controller's history buffer. */
-export function Scope<T>({ source, channels, capacity, spanLabel }: {
+export function Scope<T>({ source, channels, capacity, spanLabel, time, cursors, onCursor }: {
   source: () => T[]; channels: Channel<T>[]; capacity: number; spanLabel: string;
+  /** simulated time of a sample (enables the measurement cursors) */
+  time?: (sample: T) => number;
+  cursors?: number[]; // simulated times of cursors A and B
+  onCursor?: (t: number) => void;
 }) {
   const ref = useRef<HTMLCanvasElement>(null);
+  const geo = useRef({ labelW: 0, plotW: 0, dx: 1 });
   useEffect(() => {
     let raf = 0;
     const draw = () => {
@@ -37,6 +44,7 @@ export function Scope<T>({ source, channels, capacity, spanLabel }: {
       const hist = source();
       const plotW = w - labelW - 6;
       const dx = plotW / capacity;
+      geo.current = { labelW, plotW, dx };
       g.font = '500 12px "Barlow", sans-serif';
       g.strokeStyle = 'rgba(31,111,209,0.08)';
       g.lineWidth = 1;
@@ -62,8 +70,14 @@ export function Scope<T>({ source, channels, capacity, spanLabel }: {
         const start = labelW + plotW - hist.length * dx;
         g.beginPath();
         if (ch.kind === 'analog') {
+          // automatic scale: fit the visible values, so small variations stay readable
+          let lo = Infinity, hi = -Infinity;
+          for (const sm of hist) { const v = ch.get(sm); if (v < lo) lo = v; if (v > hi) hi = v; }
+          const pad = Math.max((hi - lo) * 0.12, 0.01);
+          lo -= pad; hi += pad;
+          const norm = (v: number) => (v - lo) / (hi - lo);
           hist.forEach((sample, k) => {
-            const y = bot - Math.max(0, Math.min(1, ch.get(sample))) * (bot - top);
+            const y = bot - Math.max(0, Math.min(1, norm(ch.get(sample)))) * (bot - top);
             const x = start + k * dx;
             if (k === 0) g.moveTo(x, y); else g.lineTo(x, y);
           });
@@ -91,12 +105,48 @@ export function Scope<T>({ source, channels, capacity, spanLabel }: {
         g.strokeStyle = ch.get(hist[hist.length - 1]) === FAULT ? '#ff3d5a' : ch.color;
         g.shadowColor = ch.color; g.shadowBlur = 8; g.lineWidth = 1.6; g.stroke(); g.shadowBlur = 0;
       });
+      // measurement cursors
+      if (time && cursors?.length && hist.length) {
+        const start = labelW + plotW - hist.length * dx;
+        const xs = cursors.map((t) => {
+          let best = 0, bd = Infinity;
+          hist.forEach((sm, k) => { const d = Math.abs(time(sm) - t); if (d < bd) { bd = d; best = k; } });
+          return { x: start + best * dx, k: best, inside: bd < 1e9 };
+        });
+        xs.forEach((c, i) => {
+          g.strokeStyle = i === 0 ? '#0b5cad' : '#c2410c';
+          g.setLineDash([4, 3]); g.lineWidth = 1.3;
+          g.beginPath(); g.moveTo(c.x, 0); g.lineTo(c.x, h - 14); g.stroke(); g.setLineDash([]);
+          g.fillStyle = g.strokeStyle;
+          g.fillText(i === 0 ? 'A' : 'B', c.x + 3, 11);
+        });
+        if (cursors.length === 2) {
+          const dt = Math.abs(cursors[1] - cursors[0]);
+          const label = `Δt = ${dt < 60 ? `${dt.toFixed(2)} s` : `${(dt / 60).toFixed(2)} min`}`;
+          g.font = '600 12px "Barlow", sans-serif';
+          const tw = g.measureText(label).width;
+          const mid = (xs[0].x + xs[1].x) / 2 - tw / 2;
+          g.fillStyle = 'rgba(255,255,255,.92)'; g.fillRect(mid - 4, 14, tw + 8, 16);
+          g.fillStyle = '#1b2733'; g.fillText(label, mid, 26);
+          g.font = '500 12px "Barlow", sans-serif';
+        }
+      }
       g.fillStyle = '#7a8896';
       g.fillText('agora', w - 40, h - 2);
       g.fillText(spanLabel, labelW + 2, h - 2);
     };
     draw();
     return () => cancelAnimationFrame(raf);
-  }, [source, channels, capacity, spanLabel]);
-  return <canvas ref={ref} className="scope" aria-label={`Analisador: ${channels.map((c) => c.label).join(', ')}`} />;
+  }, [source, channels, capacity, spanLabel, time, cursors]);
+  const click = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (!time || !onCursor) return;
+    const hist = source();
+    const r = e.currentTarget.getBoundingClientRect();
+    const { labelW, plotW, dx } = geo.current;
+    const start = labelW + plotW - hist.length * dx;
+    const k = Math.round((e.clientX - r.left - start) / dx);
+    if (k < 0 || k >= hist.length) return;
+    onCursor(time(hist[k]));
+  };
+  return <canvas ref={ref} className={`scope ${onCursor ? 'measurable' : ''}`} onClick={click} aria-label={`Analisador: ${channels.map((c) => c.label).join(', ')}`} />;
 }

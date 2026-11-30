@@ -14,6 +14,8 @@ export const M = {
   motorBlue: std({ color: '#1f55a8', metalness: 0.45, roughness: 0.42 }),
   yellowBox: std({ color: '#f2b705', metalness: 0.1, roughness: 0.5 }),
   cardboard: std({ color: '#b98c5a', metalness: 0, roughness: 0.85 }),
+  blueBox: std({ color: '#2c6fd1', metalness: 0.05, roughness: 0.45 }),
+  metalBox: std({ color: '#9aa3ab', metalness: 0.9, roughness: 0.28 }),
   tape: std({ color: '#d9c39a', metalness: 0, roughness: 0.5 }),
   brass: std({ color: '#b5893b', metalness: 0.9, roughness: 0.3 }),
   pipe: std({ color: '#d9dcdf', metalness: 0.3, roughness: 0.35 }),
@@ -31,3 +33,6 @@ export const LAMP: Record<string, string> = {
 /** Lens material that glows when on; one instance per lamp so it can change independently. */
 export const lensMaterial = (color: string) =>
   new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0, roughness: 0.25, metalness: 0, transparent: true, opacity: 0.9 });
+
+/** Material of a box by kind (cardboard, blue plastic, metal part). */
+export const boxMat = (kind?: string) => (kind === 'azul' ? M.blueBox : kind === 'metal' ? M.metalBox : M.cardboard);

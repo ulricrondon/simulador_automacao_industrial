@@ -21,6 +21,10 @@ export function localAnchor(c: Comp, port: string): [number, number, number] {
     case 'fan': return [0.17, 0.4, 0];
     case 'elevator': return [-0.5, 0.3, -0.35];
     case 'flowmeter': return [0, 0.61, 0];
+    case 'cylinder': return [0, 0.75, -0.08];
+    case 'colorsensor': case 'inductive': return [0, 0.5, 0];
+    case 'estop': return [0, 0.75, -0.04];
+    case 'hmi': return [0, 0.6, -0.08];
     case 'robot': return [-0.3, 0.2, -0.2];
     case 'cobot': return [-0.12, 0.35, 0];
     case 'table': return [-0.55, 0.6, 0.35];

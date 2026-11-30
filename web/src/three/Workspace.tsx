@@ -10,6 +10,7 @@ import { VIEWS, TANK_BASE, TANK_H, TANK_R, LINE_Y } from './views';
 import { worldAnchor } from './anchors';
 import { M } from './materials';
 import { CobotPoints, LooseBoxes } from './robotViews';
+import { WireMode } from './WireMode';
 
 /** Lets the HTML library drop a component at the ground point under the cursor. */
 export const groundPicker: { pick: ((x: number, y: number) => Vec3 | null) | null } = { pick: null };
@@ -61,7 +62,7 @@ function LabelLayout() {
 /** Frames the camera on all components (on load, and from the "Enquadrar" button). */
 function CameraFit() {
   const { camera, controls } = useThree() as unknown as { camera: THREE.PerspectiveCamera; controls: { target: THREE.Vector3; update: () => void } | null };
-  const { fitToken } = useStore();
+  const { fitToken, view, selected } = useStore();
   useEffect(() => {
     const comps = getState().doc.components;
     if (!controls || !comps.length) return;
@@ -74,13 +75,16 @@ function CameraFit() {
       if (c.type === 'elevator') maxY = Math.max(maxY, Number(c.props.height) + 1.2);
       if (c.type === 'traffic') maxY = Math.max(maxY, 2.6);
     }
-    const size = Math.max(maxX - minX, maxZ - minZ, maxY * 1.3, 2.5);
+    let size = Math.max(maxX - minX, maxZ - minZ, maxY * 1.3, 2.5);
     const target = new THREE.Vector3((minX + maxX) / 2, Math.min(1, maxY / 2.5), (minZ + maxZ) / 2);
-    const dir = new THREE.Vector3(0.5, 0.52, 0.85).normalize();
-    camera.position.copy(target).addScaledVector(dir, size * 1.05 + 1.2);
+    const focus = view === 'foco' ? comps.find((c) => c.id === selected) : undefined;
+    if (focus) { target.set(focus.pos[0], 0.7, focus.pos[2]); size = 1.6; }
+    const dirs: Record<string, [number, number, number]> = { fit: [0.5, 0.52, 0.85], foco: [0.5, 0.45, 0.85], frente: [0, 0.3, 1], topo: [0, 1, 0.02], iso: [1, 0.85, 1] };
+    const dir = new THREE.Vector3(...dirs[view]).normalize();
+    camera.position.copy(target).addScaledVector(dir, size * (view === 'topo' ? 1.15 : 1.05) + 1.2);
     controls.target.copy(target);
     controls.update();
-  }, [fitToken, controls, camera]);
+  }, [fitToken, controls, camera]); // eslint-disable-line react-hooks/exhaustive-deps
   return null;
 }
 
@@ -88,7 +92,7 @@ function Label({ c, prio }: { c: Comp; prio: number }) {
   const value = useRef<HTMLSpanElement>(null);
   // Html renders its children in a separate root, so register through a callback ref.
   const box = (el: HTMLDivElement | null) => { if (el) labelReg.set(c.id, { el, prio }); else labelReg.delete(c.id); };
-  const h = c.type === 'traffic' ? 2.65 : c.type === 'pedlight' ? 2.1 : c.type === 'tank' ? TANK_BASE + TANK_H + 0.25 : c.type === 'plc' ? 1.55 : c.type === 'transmitter' ? 1.85 : c.type === 'feeder' ? 1.8 : c.type === 'conveyor' ? 1.0 : c.type === 'heater' || c.type === 'pt100' ? 1.95 : c.type === 'elevator' ? Number(c.props.height) + 1.45 : c.type === 'ctrlvalve' ? 1.05 : c.type === 'flowmeter' ? 0.9 : c.type === 'motor' ? 0.75 : c.type === 'vfd' ? 1.4 : c.type === 'robot' ? 2.05 : c.type === 'cobot' ? 1.75 : c.type === 'table' ? 1.25 : c.type === 'pallet' ? 1.15 : c.type === 'fence' ? 1.75 : 1.1;
+  const h = c.type === 'traffic' ? 2.65 : c.type === 'pedlight' ? 2.1 : c.type === 'tank' ? TANK_BASE + TANK_H + 0.25 : c.type === 'plc' ? 1.55 : c.type === 'transmitter' ? 1.85 : c.type === 'feeder' ? 1.8 : c.type === 'conveyor' ? 1.0 : c.type === 'heater' || c.type === 'pt100' ? 1.95 : c.type === 'elevator' ? Number(c.props.height) + 1.45 : c.type === 'ctrlvalve' ? 1.05 : c.type === 'flowmeter' ? 0.9 : c.type === 'motor' ? 0.75 : c.type === 'vfd' ? 1.4 : c.type === 'hmi' ? 1.35 : c.type === 'cylinder' ? 1.1 : c.type === 'robot' ? 2.05 : c.type === 'cobot' ? 1.75 : c.type === 'table' ? 1.25 : c.type === 'pallet' ? 1.15 : c.type === 'fence' ? 1.75 : 1.1;
   useFrame(() => {
     const s = getState().runner?.sim;
     if (!value.current) return;
@@ -101,6 +105,13 @@ function Label({ c, prio }: { c: Comp; prio: number }) {
       if (t) text = t.running ? `${Number(c.props.speed).toFixed(2)} m/s` : 'parada';
     } else if (s && c.type === 'transmitter') {
       text = `${Math.round(Number(s.values.get(`${c.id}.out`) ?? 0))}%`;
+    } else if (s && c.type === 'cylinder') {
+      const k = s.cylinders.get(c.id);
+      if (k) text = `${k.pos >= 0.98 ? 'avançado' : k.pos <= 0.02 ? 'recuado' : k.valve ? 'avançando' : 'recuando'}${k.ejected ? ` · ${k.ejected} desviadas` : ''}`;
+    } else if (s && c.type === 'estop') {
+      text = s.operator.get(c.id) ? 'ACIONADO' : 'liberado';
+    } else if (s && c.type === 'hmi') {
+      text = '';
     } else if (s && c.type === 'robot') {
       const r = s.robots.get(c.id);
       const n = r ? r.i : 0;
@@ -150,7 +161,23 @@ function Label({ c, prio }: { c: Comp; prio: number }) {
   );
 }
 
+/** Rectangular yellow outline on the floor, used to point at a component from the Ladder. */
+function Frame({ w, d, t = 0.05 }: { w: number; d: number; t?: number }) {
+  const sides: [number, number, number, number][] = [[0, -d / 2, w + t, t], [0, d / 2, w + t, t], [-w / 2, 0, t, d], [w / 2, 0, t, d]];
+  return (
+    <group position={[0, 0.006, 0]}>
+      {sides.map(([x, z, sx, sz], i) => (
+        <mesh key={i} position={[x, 0, z]} rotation={[-Math.PI / 2, 0, 0]}>
+          <planeGeometry args={[sx, sz]} />
+          <meshBasicMaterial color="#f5b301" depthWrite={false} />
+        </mesh>
+      ))}
+    </group>
+  );
+}
+
 function Placed({ c, selected, onRef }: { c: Comp; selected: boolean; onRef: (id: string, g: THREE.Group | null) => void }) {
+  const highlighted = useStore().highlight.includes(c.id);
   const View = VIEWS[c.type];
   const { labels, runner } = useStore();
   const [fw, fd] = c.type === 'conveyor' ? [Number(c.props.length) + 0.3, 0.9] : c.type === 'fence' ? [Number(c.props.length), 0.15] : DEF[c.type].footprint;
@@ -161,9 +188,10 @@ function Placed({ c, selected, onRef }: { c: Comp; selected: boolean; onRef: (id
   };
   return (
     <group ref={(g) => onRef(c.id, g)} position={c.pos} rotation={[0, c.rot, 0]} onClick={click}
-      onPointerOver={(e) => { e.stopPropagation(); hoveredId = c.id; document.body.style.cursor = runner && !DEF[c.type].interaction ? '' : 'pointer'; }}
-      onPointerOut={() => { if (hoveredId === c.id) hoveredId = null; document.body.style.cursor = ''; }}>
+      onPointerOver={(e) => { e.stopPropagation(); hoveredId = c.id; actions.setHoverComp(c.id); document.body.style.cursor = runner && !DEF[c.type].interaction ? '' : 'pointer'; }}
+      onPointerOut={() => { if (hoveredId === c.id) { hoveredId = null; actions.setHoverComp(null); } document.body.style.cursor = ''; }}>
       <View c={c} />
+      {highlighted && <Frame w={fw + 0.24} d={fd + 0.24} />}
       {selected && !runner && (
         <mesh position={[0, 0.004, 0]} rotation={[-Math.PI / 2, 0, 0]}>
           <planeGeometry args={[fw + 0.12, fd + 0.12]} />
@@ -282,6 +310,7 @@ function Scene() {
     <>
       {doc.components.map((c) => <Placed key={c.id} c={c} selected={c.id === selected} onRef={onRef} />)}
       <LooseBoxes />
+      {!runner && <WireMode />}
       {!runner && doc.components.filter((c) => c.type === 'cobot' && c.id === selected).map((c) => <CobotPoints key={c.id} c={c} />)}
       <Cables />
       <Pipes />
@@ -293,6 +322,72 @@ function Scene() {
   );
 }
 
+/** Background, fog and floor change with the chosen environment: clean workbench or factory hall. */
+function Backdrop() {
+  const { prefs } = useStore();
+  const bg = prefs.env === 'fabrica' ? '#c9d0d6' : '#e4eaf0';
+  return (<><color attach="background" args={[bg]} /><fog attach="fog" args={[bg, prefs.env === 'fabrica' ? 18 : 14, prefs.env === 'fabrica' ? 40 : 30]} /></>);
+}
+
+function concreteTexture() {
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 256;
+  const g = cv.getContext('2d')!;
+  g.fillStyle = '#a9adb0'; g.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 2600; i++) {
+    const v = 150 + ((i * 97) % 60);
+    g.fillStyle = `rgba(${v},${v + 2},${v + 4},0.25)`;
+    g.fillRect((i * 37) % 256, (i * 91) % 256, 2, 2);
+  }
+  g.strokeStyle = 'rgba(70,75,80,.55)'; g.lineWidth = 2; g.strokeRect(0, 0, 256, 256);
+  const t = new THREE.CanvasTexture(cv);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(15, 15);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+function Floor() {
+  const { prefs } = useStore();
+  const tex = useMemo(concreteTexture, []);
+  if (prefs.env !== 'fabrica') {
+    return (
+      <>
+        <mesh rotation={[-Math.PI / 2, 0, 0]} receiveShadow position={[0, -0.001, 0]}>
+          <planeGeometry args={[60, 60]} />
+          <meshStandardMaterial color="#f3f6f9" roughness={0.95} />
+        </mesh>
+        <Grid args={[30, 30]} cellSize={0.25} cellThickness={0.6} cellColor="#c6d4e2" sectionSize={1} sectionThickness={1.1}
+          sectionColor="#8fb0d0" fadeDistance={22} fadeStrength={1.2} infiniteGrid position={[0, 0.001, 0]} />
+      </>
+    );
+  }
+  const W = 30, D = 22, H = 7;
+  return (
+    <group>
+      <mesh rotation={[-Math.PI / 2, 0, 0]} receiveShadow position={[0, -0.001, 0]}>
+        <planeGeometry args={[W, D]} />
+        <meshStandardMaterial map={tex} roughness={0.9} />
+      </mesh>
+      {/* yellow walkway lines around the work area */}
+      {[[-6, 0, 0.08, 9], [6, 0, 0.08, 9], [0, -4.5, 12, 0.08], [0, 4.5, 12, 0.08]].map(([x, z, w, d], i) => (
+        <mesh key={i} rotation={[-Math.PI / 2, 0, 0]} position={[x, 0.002, z]}><planeGeometry args={[w, d]} /><meshBasicMaterial color="#e8b500" /></mesh>
+      ))}
+      {/* walls with steel columns and a band of windows */}
+      {[{ p: [0, H / 2, -D / 2], r: 0, w: W }, { p: [-W / 2, H / 2, 0], r: Math.PI / 2, w: D }].map((wall, i) => (
+        <group key={i} position={wall.p as [number, number, number]} rotation={[0, wall.r, 0]}>
+          <mesh receiveShadow><planeGeometry args={[wall.w, H]} /><meshStandardMaterial color="#dfe3e6" roughness={0.9} /></mesh>
+          <mesh position={[0, -H / 2 + 0.6, 0.01]}><planeGeometry args={[wall.w, 1.2]} /><meshStandardMaterial color="#8a949c" /></mesh>
+          <mesh position={[0, H / 2 - 1.4, 0.01]}><planeGeometry args={[wall.w, 1.2]} /><meshStandardMaterial color="#b8d4ea" emissive="#9cc2e2" emissiveIntensity={0.25} /></mesh>
+          {Array.from({ length: Math.floor(wall.w / 5) + 1 }, (_, k) => (
+            <mesh key={k} position={[-wall.w / 2 + k * 5, 0, 0.15]} castShadow><boxGeometry args={[0.3, H, 0.3]} /><meshStandardMaterial color="#3f6f9e" metalness={0.5} roughness={0.5} /></mesh>
+          ))}
+        </group>
+      ))}
+    </group>
+  );
+}
+
 function Tick() {
   useFrame((_, dt) => { getState().runner?.frame(dt * 1000); });
   return null;
@@ -300,10 +395,9 @@ function Tick() {
 
 export function Workspace() {
   return (
-    <Canvas shadows dpr={[1, 2]} camera={{ position: [4.2, 3.6, 5.6], fov: 40 }} onPointerMissed={() => { if (!getState().runner) actions.select(null); }}
-      gl={{ antialias: true, toneMapping: THREE.ACESFilmicToneMapping }}>
-      <color attach="background" args={['#e4eaf0']} />
-      <fog attach="fog" args={['#e4eaf0', 14, 30]} />
+    <Canvas shadows dpr={[1, 2]} camera={{ position: [4.2, 3.6, 5.6], fov: 40 }} onPointerMissed={() => { const st = getState(); if (st.wiring.from) actions.setWiringFrom(null); else if (!st.runner) actions.select(null); }}
+      gl={{ antialias: true, toneMapping: THREE.ACESFilmicToneMapping, preserveDrawingBuffer: true }}>
+      <Backdrop />
       <ambientLight intensity={0.35} />
       <directionalLight position={[5, 8, 4]} intensity={1.6} castShadow shadow-mapSize={[2048, 2048]}
         shadow-camera-left={-7} shadow-camera-right={7} shadow-camera-top={7} shadow-camera-bottom={-7} shadow-bias={-0.0004} />
@@ -312,12 +406,7 @@ export function Workspace() {
         <Lightformer intensity={1.2} position={[-6, 3, 2]} rotation-y={Math.PI / 2} scale={[8, 3, 1]} />
         <Lightformer intensity={0.8} position={[6, 2, -3]} rotation-y={-Math.PI / 2} scale={[8, 3, 1]} color="#dbe8ff" />
       </Environment>
-      <mesh rotation={[-Math.PI / 2, 0, 0]} receiveShadow position={[0, -0.001, 0]}>
-        <planeGeometry args={[60, 60]} />
-        <meshStandardMaterial color="#f3f6f9" roughness={0.95} />
-      </mesh>
-      <Grid args={[30, 30]} cellSize={0.25} cellThickness={0.6} cellColor="#c6d4e2" sectionSize={1} sectionThickness={1.1}
-        sectionColor="#8fb0d0" fadeDistance={22} fadeStrength={1.2} infiniteGrid position={[0, 0.001, 0]} />
+      <Floor />
       <ContactShadows position={[0, 0.002, 0]} opacity={0.35} scale={16} blur={2.5} far={2.5} />
       <Scene />
       <DropHelper />
